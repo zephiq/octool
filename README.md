@@ -1,43 +1,31 @@
 # Octool
 
-Boîte à outils de bureau **gratuite, open source et 100 % hors ligne** pour Windows : tout ce qu'on fait d'habitude sur des sites web (convertir, compresser, couper, télécharger…) se fait ici, en local, sans envoyer ses fichiers nulle part.
+Une boîte à outils de bureau pour Windows : gratuite, open source et **100 % hors ligne**.
+Une pieuvre d'encre te guide : chaque tentacule mène à une famille d'outils (vidéo, audio, images, archives, téléchargement…).
 
-Au lancement, une pieuvre à l'encre (« Sumi ») présente 7 sections. On dépose un fichier : les outils compatibles s'allument. Chaque outil a son propre écran et **analyse d'abord ce qu'on lui donne** (fichier ou lien) pour ne proposer que les réglages qui ont du sens.
+![Accueil](docs/captures/home.png)
 
-## Ce qui marche déjà
+## Ce qu'Octool fait
 
-| Section | Outils |
-|---|---|
-| Vidéo | Convertir, Compresser (préréglages façon HandBrake, taille précise), Couper (avec lecteur), Fusionner, Éditer (vitesse, rotation, miroir), Sous-titres, Vers GIF, 60 FPS |
-| Audio | Convertir, Couper, Fusionner, Réduire le bruit, Égaliseur, Volume |
-| Images | Convertir, Compresser, Redimensionner (plusieurs fichiers d'un coup) |
-| Archives | Extraire, Créer (ZIP, TAR) |
-| Téléchargement | Vidéo ou son depuis un lien (qualités réelles + poids estimé, playlists, TikTok en photos) |
+- **Il analyse d'abord, puis il propose** : dépose un fichier ou colle un lien. Octool regarde ce qu'il contient et ne te montre que les options qui ont du sens.
+- **Vidéo** : compresser, couper, convertir, fusionner, extraire l'audio, créer un GIF…
+- **Audio, images, archives** : convertir, compresser, extraire.
+- **Téléchargement** : un lien suffit, puis tu choisis le format vidéo ou audio et la qualité, avec la taille estimée.
+- **Récents et corbeille** : retrouve tes travaux, restaure-les ou envoie les fichiers créés à la Corbeille de Windows.
+- **Clavier complet** : flèches, Entrée et Échap, aucune souris nécessaire.
 
-À venir : PDF, détourage et agrandissement par IA, envoi sans fil (compatible LocalSend), enregistrement au micro.
+![Couper une vidéo](docs/captures/cut.png)
 
-## Moteurs utilisés
+![Compresser](docs/captures/compress.png)
 
-[Tauri 2](https://tauri.app) (Rust) pour l'application, et ces outils open source : [FFmpeg](https://ffmpeg.org), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [gallery-dl](https://github.com/mikf/gallery-dl), `tar` de Windows.
+![Corbeille](docs/captures/bin.png)
 
-## Lancer en développement
+## Installation (bêta)
 
-Prérequis : [Rust](https://rustup.rs), [Node.js](https://nodejs.org), et FFmpeg, yt-dlp, gallery-dl dans le PATH.
-
-```powershell
-cd octool
-npm install
-npx tauri dev
-```
-
-Version autonome : `npx tauri build --no-bundle` → `octool/src-tauri/target/release/octool.exe`.
-
-## Organisation
-
-- `octool/src/` : interface (HTML/CSS/JS, sans bundler) — `index.html`, `app.js` (outils), `corbeille.js` (animation)
-- `octool/src-tauri/` : partie Rust (lancement des moteurs, progression, corbeille Windows)
-- `design/` : maquettes et recherches graphiques
+1. Télécharge `Octool_x64-setup.exe` depuis la page **Releases**.
+2. Lance l'installateur.
+3. Au premier démarrage, Octool prépare ses moteurs (une seule fois, environ 120 Mo). Ensuite, tout fonctionne sans Internet, sauf le téléchargement de liens.
 
 ## Licence
 
-[MIT](LICENSE)
+MIT, voir [LICENSE](LICENSE).
