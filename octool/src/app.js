@@ -1,0 +1,899 @@
+// Octool : outils réels (FFmpeg, yt-dlp, gallery-dl, tar) et écran dédié à chaque outil.
+// Principe : on analyse d'abord ce qu'on reçoit (fichier ou lien), puis on ne propose que ce qui a du sens.
+// S'appuie sur index.html : S, st, $, grab, release, openSec, closeSec, crumb, toast, say, setMood, size, idx, panel, stage, dz, look, RM.
+const T = window.__TAURI__, invoke = T.core.invoke;
+
+/* ---------- Fichiers ---------- */
+const EXT = {
+  video: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v', 'wmv', 'flv', 'ts', 'mts'],
+  audio: ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'opus', 'aac', 'wma'],
+  image: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'tif', 'tiff', 'heic', 'avif', 'gif'],
+  pdf: ['pdf'],
+  archive: ['zip', '7z', 'rar', 'tar', 'gz', 'tgz', 'bz2', 'xz'],
+};
+const nameOf = p => p.split(/[\\/]/).pop();
+const dirOf = p => p.replace(/[\\/][^\\/]*$/, '');
+const stemOf = n => n.replace(/\.[^.]+$/, '');
+const extOf = n => (n.match(/\.([^.]+)$/) || [, ''])[1].toLowerCase();
+const kindOf = p => Object.keys(EXT).find(k => EXT[k].includes(extOf(p))) || 'other';
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const dur = s => { s = Math.round(s); const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0') };
+// « 1:30 », « 90 », « 0:01:30.5 » → secondes (NaN si illisible)
+const tsec = v => { v = String(v).trim().replace(',', '.'); return /^\d+(:\d+){0,2}(\.\d+)?$/.test(v) ? v.split(':').reduce((a, x) => a * 60 + parseFloat(x), 0) : NaN };
+const ratio = r => { const [a, b] = String(r || '0').split('/').map(Number); return b ? a / b : a || 0 };
+const even = n => Math.round(n / 2) * 2;
+const BITMAP_SUBS = ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'];
+
+// Analyse d'un fichier : durée, image, pistes son et sous-titres, transparence, contenu d'archive.
+const WEB_IMG = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'];
+const src = p => T.core.convertFileSrc(p);
+const hash = t => { let h = 0; for (const c of t) h = (h * 31 + c.charCodeAt(0)) | 0; return (h >>> 0).toString(36) };
+async function thumbOf(f) {
+  if (f.kind == 'image' && WEB_IMG.includes(extOf(f.name))) return src(f.path);
+  if (f.kind != 'image' && !(f.kind == 'video' && f.w)) return '';
+  try {
+    const out = await invoke('write_temp', { name: `octool-th-${hash(f.path + f.bytes)}.jpg`, content: '' });
+    await invoke('capture', { prog: 'ffmpeg', args: ['-v', 'error', '-y', ...(f.dur ? ['-ss', String(f.dur * .1)] : []), '-i', f.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', out] });
+    return src(out) + '?' + Date.now();
+  } catch { return '' }
+}
+async function fileInfo(path) {
+  const f = { path, name: nameOf(path), kind: kindOf(path), bytes: await invoke('file_size', { path }) };
+  f.size = size(f.bytes);
+  if (['video', 'audio', 'image'].includes(f.kind)) {
+    try {
+      const j = JSON.parse(await invoke('probe', { path }) || '{}'), ss = j.streams || [];
+      const v = ss.find(s => s.codec_type == 'video' && !s.disposition?.attached_pic);
+      f.dur = f.kind == 'image' ? 0 : parseFloat(j.format?.duration) || 0;
+      f.audio = ss.filter(s => s.codec_type == 'audio').length;
+      f.acodec = ss.find(s => s.codec_type == 'audio')?.codec_name;
+      f.subs = ss.filter(s => s.codec_type == 'subtitle').map((s, i) => ({ i, codec: s.codec_name, text: !BITMAP_SUBS.includes(s.codec_name), lang: s.tags?.language, title: s.tags?.title }));
+      if (v) {
+        const rot = Math.abs(parseInt(v.side_data_list?.find(d => d.rotation != null)?.rotation ?? v.tags?.rotate ?? 0)) % 180 == 90;
+        f.w = rot ? v.height : v.width; f.h = rot ? v.width : v.height;
+        f.fps = Math.round(ratio(v.avg_frame_rate || v.r_frame_rate) * 100) / 100;
+        f.vcodec = v.codec_name; f.alpha = /^(rgba|argb|bgra|abgr|yuva|ya|gbrap|pal8)/.test(v.pix_fmt || '');
+      }
+      if (f.kind == 'video' && !v) f.kind = 'audio'; // ex. un .mp4 qui ne contient que du son
+    } catch { }
+  }
+  if (f.kind == 'archive') {
+    try {
+      const list = (await invoke('capture', { prog: 'tar', args: ['-tf', path] })).split(/\r?\n/).filter(Boolean);
+      f.entries = list.filter(x => !x.endsWith('/')).length;
+      const tops = new Set(list.map(x => x.replace(/\\/g, '/').split('/')[0]));
+      f.top = tops.size == 1 && list.some(x => /[\\/]/.test(x)) ? [...tops][0] : null;
+    } catch (e) { f.broken = String(e) }
+  }
+  f.thumb = await thumbOf(f);
+  return f;
+}
+function describe(f) {
+  return [f.w && `${f.w}×${f.h}`, f.fps && f.kind == 'video' && `${Math.round(f.fps)} i/s`, f.dur && dur(f.dur), f.entries != null && `${f.entries} fichier${f.entries > 1 ? 's' : ''}`, f.size,
+  f.kind == 'video' && f.audio === 0 && 'sans son', f.subs?.length && `${f.subs.length} sous-titre${f.subs.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
+}
+async function outPath(f, suffix, ext) {
+  const name = extOf(f.name) == ext ? `${stemOf(f.name)} (${suffix}).${ext}` : `${stemOf(f.name)}.${ext}`;
+  return invoke('unique_path', { path: dirOf(f.path) + '\\' + name });
+}
+
+/* ---------- Recettes FFmpeg ---------- */
+const FF = a => ({ prog: 'ffmpeg', args: ['-hide_banner', '-y', '-nostats', '-progress', 'pipe:1', ...a] });
+const X264 = (crf = 20, preset = 'medium') => ['-c:v', 'libx264', '-crf', String(crf), '-preset', preset, '-pix_fmt', 'yuv420p'];
+const AAC = ['-c:a', 'aac', '-b:a', '160k'];
+const ACODEC = {
+  mp3: ['-c:a', 'libmp3lame', '-q:a', '2'], m4a: ['-c:a', 'aac', '-b:a', '192k'], aac: ['-c:a', 'aac', '-b:a', '192k'],
+  opus: ['-c:a', 'libopus', '-b:a', '128k'], ogg: ['-c:a', 'libvorbis', '-q:a', '5'], flac: ['-c:a', 'flac'], wav: ['-c:a', 'pcm_s16le'],
+};
+const audioOut = f => ACODEC[extOf(f.name)] || [];
+// filtres audio sur une vidéo : on garde l'image telle quelle
+const keepVideo = f => f.kind == 'video' ? ['-c:v', 'copy', ...AAC] : audioOut(f);
+const one = fn => async (files, v) => [await fn(files[0], v)];
+const needSound = c => c.f && c.f.kind == 'video' && c.f.audio === 0 ? 'Cette vidéo n\'a pas de son : rien à traiter.' : '';
+// image avec transparence vers un format qui n'en a pas : on pose l'image sur du blanc
+const flatten = (f, ext) => f.alpha && ['jpg', 'bmp'].includes(ext) && f.w ? ['-filter_complex', `color=white:s=${f.w}x${f.h}[b];[b][0:v]overlay=shortest=1`] : [];
+const alphaNote = (c, fmt) => c.files.some(f => f.alpha) && ['JPG', 'BMP'].includes(fmt) ? 'Image transparente : la transparence sera remplacée par du blanc. Choisis PNG ou WEBP pour la garder.' : '';
+
+const TIME = (k, label, def) => ({ k, label, type: 'text', def, hint: 'Format 1:30 ou 0:01:30' });
+const SOON = msg => ({ soon: msg });
+const ffCut = one(async (f, v) => {
+  const s = tsec(v.start), e = tsec(v.end);
+  if (isNaN(s) || isNaN(e)) throw 'Écris les temps comme 1:30 ou 0:01:30.';
+  if (e <= s) throw 'La fin doit être après le début.';
+  if (f.dur && s >= f.dur) throw `Le début dépasse la fin du fichier (${dur(f.dur)}).`;
+  const end = f.dur ? Math.min(e, f.dur) : e;
+  const codec = v.mode == 'copy' ? ['-c', 'copy', '-avoid_negative_ts', 'make_zero'] : f.kind == 'video' ? [...X264(18, 'fast'), ...(f.audio ? AAC : [])] : audioOut(f);
+  const out = await outPath(f, 'extrait', extOf(f.name));
+  return { ...FF(['-ss', String(s), '-to', String(end), '-i', f.path, ...codec, out]), out, expect: end - s };
+});
+const cutFields = [
+  TIME('start', 'Début', '0:00'), { ...TIME('end', 'Fin', ''), def: f => f?.dur ? dur(f.dur) : '', hint: c => c.f?.dur ? `Le fichier dure ${dur(c.f.dur)}.` : 'Format 1:30 ou 0:01:30' },
+  { k: 'mode', label: 'Méthode', type: 'cards', def: 'copy', opts: [['copy', 'Instantané', "Sans réencodage, coupe à l'image clé la plus proche"], ['precis', 'Précis', "À l'image près, un peu plus long"]] },
+];
+const UPSCALE = SOON("L'agrandissement par IA (Real-ESRGAN) arrive dans une prochaine version. Son moteur (≈ 50 Mo) sera téléchargé au premier usage.");
+
+// Conteneurs qui acceptent les pistes telles quelles (sinon il faut réencoder)
+const COPY_OK = {
+  mp4: { v: ['h264', 'hevc', 'av1', 'mpeg4', 'vp9'], a: ['aac', 'mp3', 'ac3', 'eac3', 'opus', 'alac', 'flac'] },
+  mov: { v: ['h264', 'hevc', 'mpeg4', 'prores', 'mjpeg'], a: ['aac', 'mp3', 'ac3', 'alac', 'pcm_s16le'] },
+  mkv: { v: null, a: null },
+  webm: { v: ['vp8', 'vp9', 'av1'], a: ['opus', 'vorbis'] },
+  avi: { v: ['mpeg4', 'h264', 'mjpeg', 'msmpeg4v3'], a: ['mp3', 'ac3', 'pcm_s16le'] },
+};
+const canCopy = (f, ext) => { const r = COPY_OK[ext]; return !!f && (!r.v || r.v.includes(f.vcodec)) && (!f.acodec || !r.a || r.a.includes(f.acodec)) };
+const sameFormat = (a, b) => a.w == b.w && a.h == b.h && a.vcodec == b.vcodec && Math.abs((a.fps || 0) - (b.fps || 0)) < .5 && !!a.audio == !!b.audio && a.acodec == b.acodec;
+
+const D = {
+  'video:Convertir': {
+    accept: ['video'], desc: 'Change le format de la vidéo.',
+    fields: [{ k: 'fmt', label: 'Format', type: 'seg', opts: ['MP4', 'MKV', 'WEBM', 'MOV', 'AVI'], def: 'MP4' },
+    {
+      k: 'mode', label: 'Méthode', type: 'cards', def: 'copy', opts: c => [
+        ['copy', 'Instantané', canCopy(c.f, c.v.fmt.toLowerCase()) ? 'Sans perte : change juste l\'emballage, en quelques secondes' : 'Pas possible avec cette vidéo dans ce format', !canCopy(c.f, c.v.fmt.toLowerCase())],
+        ['re', 'Compatible', 'Réencode : lisible partout, plus long']]
+    }],
+    build: one(async (f, v) => {
+      const ext = v.fmt.toLowerCase();
+      const c = v.mode == 'copy' ? ['-c', 'copy', '-map', '0:v', '-map', '0:a?'] : ext == 'webm' ? ['-c:v', 'libvpx-vp9', '-crf', '32', '-b:v', '0', '-row-mt', '1', '-c:a', 'libopus', '-b:a', '128k']
+        : ext == 'avi' ? ['-c:v', 'mpeg4', '-q:v', '3', '-c:a', 'libmp3lame', '-q:a', '3'] : [...X264(20), ...AAC];
+      const out = await outPath(f, 'converti', ext);
+      return { ...FF(['-i', f.path, ...c, out]), out, expect: f.dur };
+    }),
+  },
+  'video:Compresser': {
+    accept: ['video'], desc: 'Rend la vidéo plus légère. Choisis un préréglage, Octool règle le reste.',
+    fields: [
+      { k: 'preset', label: 'Préréglage', type: 'cards', def: 'rapide', opts: [['rapide', 'Rapide', 'Bon compromis, encodage rapide (H.264)'], ['equilibre', 'Équilibré', 'Environ 2× plus léger, un peu plus lent (H.265)'], ['taille', 'Taille précise', 'Vise un poids exact : Discord, WhatsApp, e-mail'], ['max', 'Qualité max', 'Presque aucune perte visible']] },
+      { k: 'mb', label: 'Taille visée (Mo)', type: 'text', def: '25', show: v => v.preset == 'taille', hint: c => c.f?.dur ? `La vidéo fait ${c.f.size}. Minimum possible : ${Math.ceil(228 * c.f.dur / 8192)} Mo.` : '' },
+      // on ne propose que des résolutions plus petites que l'originale
+      { k: 'res', label: 'Résolution', type: 'seg', def: 'Originale', opts: c => [['Originale', c.f?.h ? `Originale (${c.f.h}p)` : 'Originale'], ...[1080, 720, 480].filter(h => !c.f?.h || h < c.f.h).map(h => h + 'p')] },
+    ],
+    build: one(async (f, v) => {
+      const vf = v.res == 'Originale' ? [] : ['-vf', `scale=-2:min(ih\\,${parseInt(v.res)})`];
+      let c = { rapide: X264(23, 'veryfast'), max: X264(18, 'slow'), equilibre: ['-c:v', 'libx265', '-crf', '28', '-preset', 'medium', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p'] }[v.preset];
+      if (v.preset == 'taille') {
+        const mb = parseFloat(String(v.mb).replace(',', '.'));
+        if (!(mb > 0)) throw 'Indique une taille en Mo, par exemple 25.';
+        if (!f.dur) throw 'Durée de la vidéo inconnue : impossible de viser une taille.';
+        if (mb * 1048576 >= f.bytes) throw `La vidéo fait déjà ${f.size} : vise une taille plus petite.`;
+        const kb = Math.floor(mb * 8192 / f.dur - (f.audio ? 128 : 0));
+        if (kb < 100) throw `Trop petit pour ${dur(f.dur)} de vidéo : vise au moins ${Math.ceil(228 * f.dur / 8192)} Mo.`;
+        c = ['-c:v', 'libx264', '-b:v', kb + 'k', '-maxrate', kb + 'k', '-bufsize', 2 * kb + 'k', '-preset', 'medium', '-pix_fmt', 'yuv420p'];
+      }
+      const out = await outPath(f, 'compressé', 'mp4');
+      return { ...FF(['-i', f.path, ...vf, ...c, ...(f.audio ? ['-c:a', 'aac', '-b:a', '128k'] : []), '-movflags', '+faststart', out]), out, expect: f.dur };
+    }),
+  },
+  'video:Couper': { accept: ['video'], marks: { start: 'start', end: 'end' }, desc: 'Garde seulement un passage de la vidéo. Lance la lecture et clique « Début ici » puis « Fin ici ».', fields: cutFields, build: ffCut },
+  'video:Fusionner': {
+    accept: ['video'], multi: true, desc: 'Met plusieurs vidéos bout à bout, dans l\'ordre de la liste.',
+    fields: [],
+    note: c => c.files.length < 2 ? 'Ajoute au moins deux vidéos.' : c.files.every(f => sameFormat(f, c.files[0]))
+      ? 'Les vidéos ont le même format : assemblage instantané, sans perte.'
+      : `Les vidéos n'ont pas le même format (taille, images par seconde ou codec) : Octool les met toutes au format de la première (${c.files[0].w}×${c.files[0].h}). C'est plus long.`,
+    build: async files => {
+      if (files.length < 2) throw 'Ajoute au moins deux vidéos.';
+      const total = files.reduce((a, f) => a + (f.dur || 0), 0), f0 = files[0];
+      if (files.every(f => sameFormat(f, f0))) {
+        const list = await invoke('write_temp', { name: `octool-${Date.now()}.txt`, content: files.map(f => `file '${f.path.replace(/'/g, "'\\''")}'`).join('\n') });
+        const out = await outPath(f0, 'fusion', extOf(f0.name));
+        return [{ ...FF(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', out]), out, expect: total }];
+      }
+      // formats différents : même taille (avec bandes si besoin), même cadence, même son
+      const W = even(f0.w || 1280), H = even(f0.h || 720), R = Math.round(f0.fps || 30), inputs = [], fc = [];
+      let extra = files.length;
+      files.forEach((f, i) => {
+        inputs.push('-i', f.path);
+        fc.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${R},format=yuv420p[v${i}]`);
+      });
+      files.forEach((f, i) => {
+        if (f.audio) fc.push(`[${i}:a]aresample=48000,aformat=channel_layouts=stereo[a${i}]`);
+        else { inputs.push('-f', 'lavfi', '-t', String(f.dur || 1), '-i', 'anullsrc=r=48000:cl=stereo'); fc.push(`[${extra++}:a]anull[a${i}]`) }
+      });
+      fc.push(files.map((_, i) => `[v${i}][a${i}]`).join('') + `concat=n=${files.length}:v=1:a=1[v][a]`);
+      const out = await outPath(f0, 'fusion', 'mp4');
+      return [{ ...FF([...inputs, '-filter_complex', fc.join(';'), '-map', '[v]', '-map', '[a]', ...X264(20), ...AAC, '-movflags', '+faststart', out]), out, expect: total }];
+    },
+  },
+  'video:Éditer': {
+    accept: ['video'], desc: 'Vitesse, rotation, effet miroir.',
+    fields: [
+      { k: 'speed', label: 'Vitesse', type: 'seg', opts: ['0.5×', '0.75×', '1×', '1.25×', '1.5×', '2×'], def: '1×' },
+      { k: 'rot', label: 'Rotation', type: 'seg', opts: ['Aucune', '90° ↻', '90° ↺', '180°'], def: 'Aucune' },
+      { k: 'mir', label: 'Miroir', type: 'seg', opts: ['Aucun', 'Horizontal', 'Vertical'], def: 'Aucun' },
+    ],
+    build: one(async (f, v) => {
+      const sp = parseFloat(v.speed), vf = [], af = [];
+      if (sp != 1) { vf.push(`setpts=PTS/${sp}`); af.push(`atempo=${sp}`) }
+      const r = { '90° ↻': 'transpose=1', '90° ↺': 'transpose=2', '180°': 'transpose=1,transpose=1' }[v.rot]; if (r) vf.push(r);
+      const m = { Horizontal: 'hflip', Vertical: 'vflip' }[v.mir]; if (m) vf.push(m);
+      if (!vf.length) throw 'Choisis au moins une modification.';
+      const a = !f.audio ? ['-an'] : af.length ? ['-af', af.join(','), ...AAC] : ['-c:a', 'copy'];
+      const out = await outPath(f, 'édité', 'mp4');
+      return { ...FF(['-i', f.path, '-vf', vf.join(','), ...X264(20), ...a, out]), out, expect: f.dur / sp };
+    }),
+  },
+  'video:Sous-titres': {
+    accept: ['video'], desc: 'Récupère les sous-titres d\'une vidéo, ou grave un fichier .srt dans l\'image.',
+    fields: [
+      {
+        k: 'mode', label: 'Action', type: 'cards', def: 'ext', opts: c => {
+          const n = c.f?.subs?.filter(s => s.text).length ?? 1;
+          return [['ext', 'Extraire', !c.f ? 'Sauvegarde les sous-titres intégrés en .srt' : n ? `Sauvegarde en .srt (${n} piste${n > 1 ? 's' : ''} dans cette vidéo)` : c.f.subs.length ? 'Les sous-titres de cette vidéo sont des images : impossible de les convertir en texte' : 'Cette vidéo n\'a pas de sous-titres intégrés', c.f && !n],
+          ['burn', 'Incruster', 'Grave un fichier .srt dans l\'image']];
+        }
+      },
+      { k: 'track', label: 'Piste', type: 'seg', show: (v, c) => v.mode == 'ext' && c.f?.subs?.length > 1, opts: c => c.f.subs.map(s => [String(s.i), [s.lang, s.title].filter(Boolean).join(' · ') || `Piste ${s.i + 1}`, !s.text]) },
+      { k: 'srt', label: 'Fichier de sous-titres', type: 'file', exts: ['srt', 'ass', 'vtt'], show: v => v.mode == 'burn' },
+    ],
+    build: one(async (f, v) => {
+      if (v.mode == 'ext') {
+        const t = f.subs.find(s => String(s.i) == v.track) || f.subs.find(s => s.text);
+        if (!t) throw 'Cette vidéo n\'a pas de sous-titres texte à extraire.';
+        const out = await outPath(f, ['sous-titres', t.lang].filter(Boolean).join(' '), 'srt');
+        return { ...FF(['-i', f.path, '-map', `0:s:${t.i}`, '-c:s', 'srt', out]), out, expect: 0 };
+      }
+      if (!v.srt) throw 'Choisis le fichier de sous-titres à incruster.';
+      const p = v.srt.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+      const out = await outPath(f, 'sous-titré', 'mp4');
+      return { ...FF(['-i', f.path, '-vf', `subtitles='${p}'`, ...X264(20), '-c:a', 'copy', out]), out, expect: f.dur };
+    }),
+  },
+  'video:Vers GIF': {
+    accept: ['video'], marks: { start: 'start', end: 'len' }, desc: 'Transforme un passage de la vidéo en GIF animé. Repère le passage dans le lecteur.',
+    fields: [TIME('start', 'Début', '0:00'), { k: 'len', label: 'Durée (secondes)', type: 'text', def: '5' },
+    { k: 'fps', label: 'Images par seconde', type: 'seg', def: '15', opts: c => ['10', '15', '24'].filter(x => !c.f?.fps || +x <= Math.round(c.f.fps)) },
+    { k: 'w', label: 'Largeur (px)', type: 'seg', def: '480', opts: c => { const o = ['320', '480', '720'].filter(x => !c.f?.w || +x <= c.f.w); return o.length ? o : [String(c.f.w)] } }],
+    build: one(async (f, v) => {
+      const s = tsec(v.start), len = parseFloat(String(v.len).replace(',', '.'));
+      if (isNaN(s)) throw 'Écris le début comme 1:30 ou 0:01:30.';
+      if (f.dur && s >= f.dur) throw `Le début dépasse la fin de la vidéo (${dur(f.dur)}).`;
+      if (!(len > 0 && len <= 60)) throw 'Choisis une durée entre 1 et 60 secondes.';
+      const out = await outPath(f, 'gif', 'gif'), l = f.dur ? Math.min(len, f.dur - s) : len;
+      return { ...FF(['-ss', String(s), '-t', String(l), '-i', f.path, '-vf', `fps=${v.fps},scale=${v.w}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`, '-loop', '0', out]), out, expect: l };
+    }),
+  },
+  'video:Upscale IA': UPSCALE,
+  'video:60 FPS': {
+    accept: ['video'], desc: 'Rend le mouvement plus fluide en calculant des images intermédiaires. Version sans IA pour l\'instant : c\'est lent, compte environ le temps réel ou plus.',
+    check: c => c.f?.fps >= 59 ? `Cette vidéo est déjà à ${Math.round(c.f.fps)} images par seconde.` : '',
+    fields: [{ k: 'fps', label: 'Images par seconde', type: 'seg', def: '60', opts: c => ['50', '60'].filter(x => !c.f?.fps || +x > c.f.fps + 1), hint: c => c.f?.fps ? `Actuellement : ${Math.round(c.f.fps)} images par seconde.` : '' }],
+    build: one(async (f, v) => {
+      const out = await outPath(f, `${v.fps} fps`, 'mp4');
+      return { ...FF(['-i', f.path, '-vf', `minterpolate=fps=${v.fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`, ...X264(20), '-c:a', 'copy', out]), out, expect: f.dur };
+    }),
+  },
+
+  'audio:Convertir': {
+    accept: ['audio', 'video'], desc: 'Change le format d\'un son, ou extrait la bande son d\'une vidéo.', check: needSound,
+    fields: [{ k: 'fmt', label: 'Format', type: 'seg', opts: ['MP3', 'M4A', 'WAV', 'FLAC', 'OGG', 'OPUS'], def: 'MP3' },
+    { k: 'q', label: 'Qualité', type: 'seg', opts: ['Haute', 'Moyenne'], def: 'Haute', show: v => !['WAV', 'FLAC'].includes(v.fmt) }],
+    build: one(async (f, v) => {
+      const ext = v.fmt.toLowerCase(), hi = v.q == 'Haute';
+      const c = { mp3: ['-c:a', 'libmp3lame', '-q:a', hi ? '0' : '4'], m4a: ['-c:a', 'aac', '-b:a', hi ? '256k' : '160k'], wav: ['-c:a', 'pcm_s16le'], flac: ['-c:a', 'flac'], ogg: ['-c:a', 'libvorbis', '-q:a', hi ? '8' : '5'], opus: ['-c:a', 'libopus', '-b:a', hi ? '160k' : '96k'] }[ext];
+      const out = await outPath(f, 'converti', ext);
+      return { ...FF(['-i', f.path, '-vn', '-map', '0:a:0', ...c, out]), out, expect: f.dur };
+    }),
+  },
+  'audio:Couper': { accept: ['audio'], marks: { start: 'start', end: 'end' }, desc: 'Garde seulement un passage du son. Lance la lecture et clique « Début ici » puis « Fin ici ».', fields: cutFields, build: ffCut },
+  'audio:Fusionner': {
+    accept: ['audio'], multi: true, desc: 'Met plusieurs sons bout à bout, dans l\'ordre de la liste.', fields: [],
+    note: c => c.files.length < 2 ? 'Ajoute au moins deux fichiers audio.' : '',
+    build: async files => {
+      if (files.length < 2) throw 'Ajoute au moins deux fichiers audio.';
+      const fc = files.map((_, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=stereo[a${i}]`).join(';') + ';' + files.map((_, i) => `[a${i}]`).join('') + `concat=n=${files.length}:v=0:a=1[a]`;
+      const out = await outPath(files[0], 'fusion', extOf(files[0].name));
+      return [{ ...FF([...files.flatMap(f => ['-i', f.path]), '-filter_complex', fc, '-map', '[a]', ...audioOut(files[0]), out]), out, expect: files.reduce((a, f) => a + (f.dur || 0), 0) }];
+    },
+  },
+  'audio:Réduire le bruit': {
+    accept: ['audio', 'video'], desc: 'Atténue le souffle et les bruits de fond.', check: needSound,
+    fields: [{ k: 'lvl', label: 'Intensité', type: 'seg', opts: ['Léger', 'Moyen', 'Fort'], def: 'Moyen' }],
+    build: one(async (f, v) => {
+      const nr = { Léger: 10, Moyen: 20, Fort: 30 }[v.lvl], out = await outPath(f, 'débruité', extOf(f.name));
+      return { ...FF(['-i', f.path, '-af', `afftdn=nr=${nr}:nf=-25`, ...keepVideo(f), out]), out, expect: f.dur };
+    }),
+  },
+  'audio:Égaliseur': {
+    accept: ['audio', 'video'], desc: 'Renforce ou adoucit les graves et les aigus.', check: needSound,
+    fields: [{ k: 'bass', label: 'Graves (dB)', type: 'range', min: -12, max: 12, def: 0 }, { k: 'treble', label: 'Aigus (dB)', type: 'range', min: -12, max: 12, def: 0 }],
+    build: one(async (f, v) => {
+      if (+v.bass == 0 && +v.treble == 0) throw 'Déplace au moins un curseur.';
+      const out = await outPath(f, 'égalisé', extOf(f.name));
+      return { ...FF(['-i', f.path, '-af', `bass=g=${v.bass},treble=g=${v.treble}`, ...keepVideo(f), out]), out, expect: f.dur };
+    }),
+  },
+  'audio:Volume': {
+    accept: ['audio', 'video'], desc: 'Uniformise ou change le volume.', check: needSound,
+    fields: [{ k: 'mode', label: 'Action', type: 'cards', def: 'norm', opts: [['norm', 'Normaliser', 'Volume régulier au niveau standard (−16 LUFS)'], ['gain', 'Ajuster', 'Monter ou baisser de quelques décibels']] },
+    { k: 'gain', label: 'Gain (dB)', type: 'range', min: -20, max: 20, def: 6, show: v => v.mode == 'gain' }],
+    build: one(async (f, v) => {
+      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11' : `volume=${v.gain}dB`, out = await outPath(f, 'volume', extOf(f.name));
+      return { ...FF(['-i', f.path, '-af', af, ...keepVideo(f), out]), out, expect: f.dur };
+    }),
+  },
+  'audio:Enregistrer': SOON("L'enregistrement au micro arrive bientôt."),
+
+  'image:Convertir': {
+    accept: ['image'], multi: true, desc: 'Change le format d\'une ou plusieurs images.',
+    note: c => alphaNote(c, c.v.fmt),
+    fields: [{ k: 'fmt', label: 'Format', type: 'seg', def: 'JPG', opts: c => ['JPG', 'PNG', 'WEBP', 'BMP', 'TIFF'].map(x => [x, x, c.files.length && c.files.every(f => extOf(f.name).replace('jpeg', 'jpg').replace('tif', 'tiff') == x.toLowerCase())]) }],
+    build: (files, v) => Promise.all(files.map(async f => {
+      const ext = v.fmt.toLowerCase(), q = ext == 'jpg' ? ['-q:v', '2'] : ext == 'webp' ? ['-quality', '90'] : [];
+      const out = await outPath(f, 'converti', ext);
+      return { ...FF(['-i', f.path, ...flatten(f, ext), ...q, '-frames:v', '1', out]), out, expect: 0 };
+    })),
+  },
+  'image:Compresser': {
+    accept: ['image'], multi: true, desc: 'Allège une ou plusieurs images.',
+    note: c => alphaNote(c, c.v.fmt),
+    fields: [{ k: 'q', label: 'Qualité', type: 'range', min: 30, max: 95, def: 75 }, { k: 'fmt', label: 'Format', type: 'seg', def: c => c?.alpha ? 'WEBP' : 'JPG', opts: ['JPG', 'WEBP'] }],
+    build: (files, v) => Promise.all(files.map(async f => {
+      const ext = v.fmt.toLowerCase(), q = ext == 'jpg' ? ['-q:v', String(Math.round(2 + (95 - v.q) / 65 * 29))] : ['-quality', String(v.q)];
+      const out = await outPath(f, 'compressé', ext);
+      return { ...FF(['-i', f.path, ...flatten(f, ext), ...q, '-frames:v', '1', out]), out, expect: 0 };
+    })),
+  },
+  'image:Redimensionner': {
+    accept: ['image'], multi: true, desc: 'Change la taille d\'une ou plusieurs images, sans les déformer.',
+    note: c => {
+      const f = c.f; if (!f?.w) return '';
+      const w = c.v.mode == 'Largeur' ? parseInt(c.v.w) : Math.round(f.w * parseInt(c.v.pct) / 100);
+      if (!(w > 0)) return '';
+      const h = Math.round(f.h * w / f.w), many = c.files.length > 1 ? ' (pour la première image)' : '';
+      return `${f.w}×${f.h} → ${w}×${h}${many}` + (w > f.w ? '. Attention : agrandir une image la rend floue.' : '.');
+    },
+    fields: [{ k: 'mode', label: 'Méthode', type: 'seg', opts: ['Largeur', 'Pourcentage'], def: 'Largeur' },
+    { k: 'w', label: 'Largeur (px)', type: 'text', def: f => f?.w ? String(Math.min(1280, Math.round(f.w / 2))) : '1280', show: v => v.mode == 'Largeur' },
+    { k: 'pct', label: 'Taille', type: 'seg', opts: ['25 %', '50 %', '75 %'], def: '50 %', show: v => v.mode == 'Pourcentage' }],
+    build: (files, v) => {
+      const w = parseInt(v.w);
+      if (v.mode == 'Largeur' && !(w > 0 && w < 20000)) throw 'Indique une largeur en pixels, par exemple 1280.';
+      const sc = v.mode == 'Largeur' ? `scale=${w}:-2` : `scale=trunc(iw*${parseInt(v.pct) / 100}/2)*2:-2`;
+      return Promise.all(files.map(async f => {
+        const ext = ['heic', 'avif'].includes(extOf(f.name)) ? 'jpg' : extOf(f.name);
+        const out = await outPath(f, v.mode == 'Largeur' ? `${w}px` : v.pct.replace(' ', ''), ext);
+        return { ...FF(['-i', f.path, '-vf', sc, '-frames:v', '1', out]), out, expect: 0 };
+      }));
+    },
+  },
+  'image:Détourage': SOON("Le détourage par IA (rembg) arrive bientôt. Son modèle (≈ 170 Mo) sera téléchargé au premier usage."),
+  'image:Upscale IA': UPSCALE,
+
+  'arch:Extraire': {
+    accept: ['archive'], desc: 'Décompresse une archive à côté d\'elle.', fields: [],
+    check: c => c.f?.broken ? 'Cette archive est illisible ou protégée par un mot de passe.' : '',
+    note: c => c.f?.entries == null ? '' : c.f.top ? `${c.f.entries} fichier${c.f.entries > 1 ? 's' : ''}, déjà rangés dans un dossier « ${c.f.top} » : il sera posé tel quel à côté de l'archive.` : `${c.f.entries} fichier${c.f.entries > 1 ? 's' : ''} : ils seront rangés dans un nouveau dossier « ${stemOf(c.f.name)} ».`,
+    build: one(async f => {
+      const dir = dirOf(f.path);
+      // l'archive contient déjà un dossier unique : on le pose tel quel (s'il n'existe pas déjà), sinon on crée un dossier
+      if (f.top && await invoke('unique_path', { path: dir + '\\' + f.top }) == dir + '\\' + f.top)
+        return { prog: 'tar', args: ['-xf', f.path, '-C', dir], out: dir + '\\' + f.top, expect: 0 };
+      const out = await invoke('unique_path', { path: dir + '\\' + stemOf(f.name) });
+      await invoke('make_dir', { path: out });
+      return { prog: 'tar', args: ['-xf', f.path, '-C', out], out, expect: 0 };
+    }),
+  },
+  'arch:Créer': {
+    accept: null, multi: true, desc: 'Rassemble un ou plusieurs fichiers dans une archive.',
+    note: c => c.files.length ? `${c.files.length} fichier${c.files.length > 1 ? 's' : ''} · ${size(c.files.reduce((a, f) => a + f.bytes, 0))} au total.` : '',
+    fields: [{ k: 'fmt', label: 'Format', type: 'seg', opts: [['ZIP', 'ZIP (s\'ouvre partout)'], ['TAR', 'TAR']], def: 'ZIP' }],
+    build: async (files, v) => {
+      const base = files.length == 1 ? stemOf(files[0].name) : 'archive';
+      const out = await invoke('unique_path', { path: `${dirOf(files[0].path)}\\${base}.${v.fmt.toLowerCase()}` });
+      return [{ prog: 'tar', args: [...(v.fmt == 'ZIP' ? ['--options', 'zip:hdrcharset=UTF-8'] : []), '-a', '-c', '-f', out, ...files.flatMap(f => ['-C', dirOf(f.path), f.name])], out, expect: 0 }];
+    },
+  },
+
+  // Le lien est analysé d'abord (lien.info) : les options proposées dépendent de ce qu'il contient.
+  'dl:Télécharger': {
+    url: true, desc: 'Colle un lien (YouTube, TikTok, Instagram, X…). Octool regarde d\'abord ce qu\'il contient, puis te propose les bons choix. Tout arrive dans ton dossier Téléchargements.',
+    check: c => c.info.kind == 'photos' && engines['gallery-dl'] === false ? 'gallery-dl n\'est pas installé : impossible de récupérer les photos.' : '',
+    note: c => dlNote(c),
+    fields: [
+      { k: 'ph', label: 'Récupérer', type: 'cards', def: 'img', show: (v, c) => c.info?.kind == 'photos', opts: [['img', 'Les photos', 'Toutes les images du diaporama'], ['img+a', 'Photos + musique', 'Les images et le son en MP3'], ['a', 'La musique seule', 'Le son du diaporama en MP3']] },
+      { k: 'scope', label: 'Playlist', type: 'seg', def: 'one', show: (v, c) => c.info?.kind == 'video' && c.info.inList, opts: [['one', 'Cette vidéo'], ['all', 'Toute la playlist']] },
+      { k: 'fmt', label: 'Vidéo', type: 'seg', def: 'MP4', show: (v, c) => ['video', 'playlist'].includes(c.info?.kind), opts: c => [['MP4', 'MP4 (lisible partout)'], 'MKV', 'WEBM'] },
+      { k: 'fmt', label: c => ['video', 'playlist'].includes(c.info?.kind) ? 'Ou audio seul' : 'Format', type: 'seg', show: (v, c) => ['video', 'playlist', 'audio'].includes(c.info?.kind), opts: ['MP3', 'M4A', 'OPUS', 'WAV'] },
+      { k: 'vq', label: 'Qualité', type: 'seg', show: (v, c) => VFMT.includes(v.fmt) && ['video', 'playlist'].includes(c.info?.kind), opts: c => vqOpts(c), def: '' },
+      { k: 'aq', label: 'Qualité', type: 'seg', def: '192', show: (v, c) => v.fmt == 'MP3' && c.info?.kind != 'photos', opts: c => [['192', 'Haute · 192 kb/s' + aSize(c, 192)], ['128', 'Légère · 128 kb/s' + aSize(c, 128)]] },
+    ],
+    build: async (v, info) => dlJobs(v, info),
+  },
+};
+for (const t of ['Fusionner', 'Découper', 'Compresser', 'OCR', 'Signer', 'Protéger', 'PDF ↔ images', 'Filigrane'])
+  D['pdf:' + t] = SOON('Les outils PDF arrivent dans la prochaine version (moteurs qpdf et PDFium).');
+for (const t of ['Vers téléphone', 'Vers PC', 'QR code'])
+  D['send:' + t] = SOON("L'envoi sans fil (compatible LocalSend) arrive bientôt.");
+
+/* ---------- Téléchargement : analyse du lien ---------- */
+const VFMT = ['MP4', 'MKV', 'WEBM'];
+const SITES = { Youtube: 'YouTube', TikTok: 'TikTok', Instagram: 'Instagram', Twitter: 'X', Vimeo: 'Vimeo', Twitch: 'Twitch', Facebook: 'Facebook', Reddit: 'Reddit', Soundcloud: 'SoundCloud', Dailymotion: 'Dailymotion' };
+let DLDIR = '';
+T.path.downloadDir().then(d => DLDIR = d);
+const mb = b => b ? ` · ≈ ${size(b)}` : '';
+const fsz = (f, d) => f.filesize || f.filesize_approx || (f.tbr && d ? f.tbr * 125 * d : 0);
+const ACODEC_ORDER = ['av01', 'vp9', 'vp09', 'hev1', 'hvc1', 'avc1', 'h264'];
+const cpref = f => { const i = ACODEC_ORDER.findIndex(x => (f.vcodec || '').startsWith(x)); return i < 0 ? 99 : i };
+// Estime le poids pour une hauteur et un conteneur, comme yt-dlp choisira (H.264 d'abord en MP4)
+function vSize(info, h, fmt) {
+  const d = info.dur, all = info.vids.filter(f => f.height == h && fsz(f, d));
+  if (!all.length) return 0;
+  // les flux découpés (m3u8) n'ont pas de poids fiable : on préfère les fichiers directs
+  const direct = all.filter(f => !/m3u8/.test(f.protocol || '')), at = direct.length ? direct : all;
+  const pick = fmt == 'MP4' ? (at.find(f => /^avc1|^h264/.test(f.vcodec) && f.ext == 'mp4') || at.find(f => f.ext == 'mp4'))
+    : fmt == 'WEBM' ? at.find(f => f.ext == 'webm') : null;
+  const v = pick || [...at].sort((a, b) => cpref(a) - cpref(b))[0];
+  if (v.acodec && v.acodec != 'none') return fsz(v, d); // vidéo et son déjà ensemble
+  const auds = info.auds.filter(f => fsz(f, d)), a = (fmt == 'MP4' ? auds.filter(f => f.ext == 'm4a') : auds.filter(f => f.acodec == 'opus'));
+  const best = (a.length ? a : auds).sort((x, y) => (y.abr || y.tbr || 0) - (x.abr || x.tbr || 0))[0];
+  return fsz(v, d) + (best ? fsz(best, d) : 0);
+}
+function vqOpts(c) {
+  const i = c.info;
+  if (i.kind == 'playlist') return [['', 'La meilleure'], ['1080', '1080p max'], ['720', '720p max'], ['480', '480p max']];
+  if (!i.heights.length) return [['', 'La meilleure disponible']];
+  return i.heights.map(h => [String(h), `${h}p${i.fps[h] > 30 ? Math.round(i.fps[h]) : ''}${mb(vSize(i, h, c.v.fmt))}`]);
+}
+const aSize = (c, kb) => c.info?.dur ? mb(kb * 125 * c.info.dur) : '';
+function dlNote(c) {
+  const i = c.info;
+  if (!i || i.state != 'ok') return '';
+  if (i.kind == 'photos') return 'Les photos arrivent dans Téléchargements\\TikTok photos.';
+  if (i.kind == 'playlist' || c.v.scope == 'all') return 'Chaque vidéo de la playlist sera enregistrée, dans un dossier à son nom.';
+  if (c.v.fmt == 'MP4' && +c.v.vq > i.maxH264) return `Au-delà de ${i.maxH264}p, ce site ne fournit pas de H.264 : la vidéo sera en VP9/AV1, lisible avec VLC ou un lecteur récent.`;
+  if (c.v.fmt == 'M4A' || c.v.fmt == 'OPUS') return 'Le son est récupéré tel quel quand le site le fournit dans ce format : aucune perte de qualité.';
+  return '';
+}
+function dlJobs(v, i) {
+  const url = i.url, out = { out: '', expect: -1 };
+  if (i.kind == 'photos') {
+    const jobs = [];
+    if (v.ph != 'a') jobs.push({ prog: 'gallery-dl', args: ['-o', 'extractor.tiktok.audio=false', '-D', DLDIR + '\\TikTok photos', url], ...out });
+    if (v.ph != 'img') jobs.push(ytdlp(url.replace('/photo/', '/video/'), ['-x', '--audio-format', 'mp3', '--audio-quality', '192K']));
+    return jobs;
+  }
+  const list = i.kind == 'playlist' || v.scope == 'all';
+  const where = BY_AUTHOR.includes(i.site) && !list ? ['-o', '%(uploader)s - %(title).80B.%(ext)s'] : list ? ['--yes-playlist', '-o', '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s'] : [];
+  const fmt = v.fmt.toLowerCase();
+  if (!VFMT.includes(v.fmt)) {
+    const pick = { m4a: ['-f', 'ba[ext=m4a]/ba'], opus: ['-f', 'ba[acodec=opus]/ba'] }[fmt] || [];
+    return [ytdlp(url, [...where, ...pick, '-x', '--audio-format', fmt, ...(fmt == 'mp3' ? ['--audio-quality', (v.aq || 192) + 'K'] : [])], list)];
+  }
+  const sort = [v.vq ? `res:${v.vq}` : '', fmt == 'mp4' ? 'vcodec:h264,ext:mp4:m4a' : fmt == 'webm' ? 'ext:webm:webm' : ''].filter(Boolean).join(',');
+  return [ytdlp(url, [...where, ...(sort ? ['-S', sort] : []), '--merge-output-format', fmt], list)];
+}
+const CLEAN_TITLE = ['--replace-in-metadata', 'title', '\\s*#\\S+', '', '--replace-in-metadata', 'title', '^\\s+|\\s+$', '', '--replace-in-metadata', 'title', '^\\d{6,}$', '', '--replace-in-metadata', 'title', '^$', 'vidéo'];
+// sites où le « titre » est une légende : on nomme « auteur - légende »
+const BY_AUTHOR = ['TikTok', 'Instagram', 'X', 'Facebook'];
+function ytdlp(url, extra, list) {
+  return { prog: 'yt-dlp', args: ['--newline', '--progress', '--no-simulate', ...CLEAN_TITLE, '--trim-filenames', '120', ...(list ? [] : ['--no-playlist']), '--print', 'after_move:filepath', '-P', DLDIR, '-o', '%(title)s.%(ext)s', ...extra, url], out: '', expect: -1 };
+}
+function urlError(e) {
+  e = String(e);
+  if (/Unsupported URL/.test(e)) return 'Ce site n\'est pas pris en charge.';
+  if (/Private video|private/i.test(e)) return 'Cette vidéo est privée.';
+  if (/unavailable|removed|deleted|not found|404/i.test(e)) return 'Cette vidéo n\'existe pas ou a été supprimée.';
+  if (/Sign in|log ?in|age|cookies/i.test(e)) return 'Ce contenu demande d\'être connecté au site (vidéo réservée, limite d\'âge…).';
+  if (/getaddrinfo|Unable to download webpage|timed out|connection/i.test(e)) return 'Impossible de joindre le site. Vérifie ta connexion internet.';
+  if (/introuvable/.test(e)) return 'yt-dlp n\'est pas installé sur ce PC.';
+  return 'Octool n\'a pas réussi à lire ce lien.\n' + e.split('\n').filter(l => /ERROR/.test(l)).slice(-1).join('');
+}
+let urlToken = 0, urlTimer;
+async function analyzeUrl(raw) {
+  const url = raw.trim(), tok = ++urlToken;
+  if (!url) { ts.info = null; return renderTool() }
+  if (!/^https?:\/\/\S+\.\S+/.test(url)) { ts.info = { state: 'err', msg: 'Colle un lien complet, qui commence par https://' }; return renderTool() }
+  ts.info = { state: 'loading', url }; renderTool();
+  let info;
+  try {
+    let u = url;
+    if (/tiktok\.com/i.test(u)) u = await invoke('final_url', { url: u });
+    if (/tiktok\.com\/.*\/photo\//i.test(u)) info = { state: 'ok', kind: 'photos', url: u, site: 'TikTok', title: 'Diaporama photo' };
+    else {
+      const j = JSON.parse(await invoke('capture', { prog: 'yt-dlp', args: ['-J', '--flat-playlist', '--no-playlist', '--no-warnings', u] }));
+      const base = { state: 'ok', url: u, title: j.title, site: SITES[(j.extractor_key || '').replace(/Tab$/, '')] || (j.extractor_key || j.extractor || '').replace(/Tab$/, ''), by: j.uploader || j.channel, thumb: j.thumbnail || j.thumbnails?.at(-1)?.url };
+      if (j._type == 'playlist') {
+        const es = j.entries || [];
+        info = { ...base, kind: 'playlist', count: j.playlist_count || es.length, dur: es.reduce((a, e) => a + (e.duration || 0), 0), thumb: base.thumb || es[0]?.thumbnails?.at(-1)?.url };
+      } else if (j.is_live) info = { state: 'err', msg: 'C\'est un direct : Octool ne peut pas l\'enregistrer en cours de diffusion.' };
+      else {
+        const fm = j.formats || [], vids = fm.filter(f => f.vcodec && f.vcodec != 'none' && f.height), auds = fm.filter(f => f.acodec && f.acodec != 'none' && (!f.vcodec || f.vcodec == 'none'));
+        const heights = [...new Set(vids.map(f => f.height))].sort((a, b) => b - a), fps = {};
+        for (const f of vids) fps[f.height] = Math.max(fps[f.height] || 0, f.fps || 0);
+        const audioOnly = !vids.length && (auds.length || j.vcodec == 'none');
+        info = {
+          ...base, kind: audioOnly ? 'audio' : 'video', dur: j.duration, vids, auds, heights, fps,
+          maxH264: Math.max(0, ...vids.filter(f => /^avc1|^h264/.test(f.vcodec)).map(f => f.height)) || 9999,
+          inList: /[?&]list=/.test(u),
+        };
+      }
+    }
+  } catch (e) { info = { state: 'err', msg: urlError(e) } }
+  if (tok != urlToken) return; // un autre lien a été collé entre-temps
+  ts.info = info;
+  if (info.kind == 'video' || info.kind == 'playlist') { if (!VFMT.includes(ts.v.fmt) && !['MP3', 'M4A', 'OPUS', 'WAV'].includes(ts.v.fmt)) ts.v.fmt = 'MP4'; ts.v.vq = info.heights?.find(h => h <= 1080)?.toString() ?? '' }
+  if (info.kind == 'audio') ts.v.fmt = 'MP3';
+  renderTool();
+  if (info.kind == 'photos' && engines['gallery-dl'] !== false) // on compte les images en arrière-plan
+    invoke('capture', { prog: 'gallery-dl', args: ['-g', '-o', 'extractor.tiktok.audio=false', info.url] }).then(o => {
+      const n = o.split(/\r?\n/).filter(l => /^https?:/.test(l)).length;
+      if (tok == urlToken && n) { info.title = `Diaporama de ${n} photo${n > 1 ? 's' : ''}`; renderTool() }
+    }).catch(() => { });
+}
+function renderLink() {
+  if (!tin.querySelector('#lurl')) {
+    tin.innerHTML = `<div class="fld"><span>Lien</span><input type="text" id="lurl" placeholder="https://…" autocomplete="off" spellcheck="false" aria-describedby="lcard"></div><div id="lcard" aria-live="polite"></div>`;
+    const inp = tin.querySelector('#lurl');
+    inp.value = ts.info?.url || '';
+    inp.addEventListener('input', () => { clearTimeout(urlTimer); urlTimer = setTimeout(() => analyzeUrl(inp.value), 600) });
+    inp.addEventListener('paste', () => { clearTimeout(urlTimer); setTimeout(() => analyzeUrl(inp.value), 0) });
+    inp.addEventListener('keydown', e => { if (e.key == 'Enter') { clearTimeout(urlTimer); analyzeUrl(inp.value) } });
+  }
+  const i = ts.info, card = tin.querySelector('#lcard');
+  card.className = i ? 'lcard ' + i.state : '';
+  card.innerHTML = !i ? '' : i.state == 'loading' ? '<div class="lwait"><i></i>Octool regarde ce que contient le lien…</div>'
+    : i.state == 'err' ? `<p>${esc(i.msg)}</p>`
+      : `${i.thumb ? `<img src="${esc(i.thumb)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}<div><b>${esc(i.title || 'Sans titre')}</b><small>${esc([i.site, i.by, i.kind == 'playlist' ? `playlist de ${i.count} vidéo${i.count > 1 ? 's' : ''}` : i.kind == 'audio' ? 'son uniquement' : i.kind == 'photos' ? 'photos' : '', i.dur && dur(i.dur)].filter(Boolean).join(' · '))}</small></div>`;
+}
+
+/* ---------- Écran d'un outil ---------- */
+const tv = $('#toolv'), tin = $('#tin'), tf = $('#tfields');
+const ts = { def: null, key: '', sec: -1, tool: '', files: [], v: {}, info: null, job: null, last: '' };
+tv.style.clipPath = panel.style.clipPath;
+const ctx = () => ({ v: ts.v, f: ts.files[0], files: ts.files, info: ts.info });
+const val = (x, c) => typeof x == 'function' ? x(c) : x;
+// options normalisées : [valeur, libellé, désactivée, détail]
+const optsOf = (fd, c) => (val(fd.opts, c) || []).map(o => fd.type == 'cards' ? { v: o[0], n: o[1], s: o[2], off: !!o[3] } : Array.isArray(o) ? { v: o[0], n: o[1], off: !!o[2] } : { v: o, n: o, off: false });
+const visible = c => (ts.def.fields || []).filter(fd => !fd.show || fd.show(ts.v, c));
+function applyDefaults(force) {
+  const f = ts.files[0];
+  for (const fd of ts.def.fields || []) if (fd.def !== undefined && (force || typeof fd.def == 'function' || ts.v[fd.k] === undefined)) ts.v[fd.k] = typeof fd.def == 'function' ? fd.def(f) : fd.def;
+}
+// si un choix n'existe plus (autre fichier, autre lien), on prend le défaut s'il est possible, sinon le premier possible
+function fixChoices(c) {
+  const by = {};
+  for (const fd of visible(c)) if (fd.type == 'seg' || fd.type == 'cards') (by[fd.k] = by[fd.k] || { fd, ok: [] }).ok.push(...optsOf(fd, c).filter(o => !o.off).map(o => o.v));
+  for (const k in by) {
+    const { fd, ok } = by[k];
+    if (!ok.includes(ts.v[k])) { const d = typeof fd.def == 'function' ? fd.def(c.f) : fd.def; ts.v[k] = ok.includes(d) ? d : ok[0] }
+  }
+}
+
+function openTool(i, t) {
+  const key = S[i].id + ':' + t, def = D[key];
+  if (st.sec != i) openSec(i);
+  Object.assign(ts, { def, key, sec: i, tool: t, v: {}, info: null, last: '' });
+  st.tool = t;
+  const acc = def.accept === undefined ? [] : def.accept;
+  ts.files = (st.files || []).filter(f => !acc || acc.includes(f.kind)).slice(0, def.multi ? 99 : 1);
+  applyDefaults(true);
+  $('#th').textContent = t; $('#tdesc').textContent = def.desc || '';
+  tin.innerHTML = ''; $('#terr').textContent = ''; $('#treveal').hidden = true;
+  renderTool();
+  tv.classList.add('open'); tv.inert = false; panel.inert = true; crumb(2);
+  setTimeout(() => (tv.querySelector('#lurl, #tin button, #tfields input, #tfields button:not([disabled])') || $('#th')).focus(), RM ? 0 : 300);
+}
+function closeTool() { if (!tv.classList.contains('open')) return; tv.classList.remove('open'); tv.inert = true; panel.inert = st.sec < 0; st.tool = null; urlToken++ }
+// fermer une section ferme aussi son outil
+const _closeSec = closeSec;
+closeSec = function (r) { closeTool(); _closeSec(r) };
+// une section à outil unique (Téléchargement) se referme directement
+const back = () => { if (S[ts.sec].t.length == 1) return closeSec(); const t = ts.tool; closeTool(); renderPanel(); crumb(1); ($('#tools').querySelector(`[data-t="${CSS.escape(t)}"]`) || $('#ph')).focus() };
+$('#tback').onclick = $('#c1').onclick = back;
+
+// Lecteur (Couper, Vers GIF) : on regarde, on clique « Début ici » / « Fin ici »
+const fmtT = t => { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}` };
+function renderPlayer() {
+  let box = $('#tplay');
+  if (!box) { box = document.createElement('div'); box.id = 'tplay'; tin.after(box) }
+  const f = ts.files[0], d = ts.def;
+  if (!d.marks || !f || !['video', 'audio'].includes(f.kind)) { box.innerHTML = ''; box.dataset.p = ''; return }
+  if (box.dataset.p == f.path) return; // même fichier : on ne recharge pas le lecteur
+  box.dataset.p = f.path;
+  const tag = f.kind == 'video' ? 'video' : 'audio';
+  box.innerHTML = `<${tag} src="${esc(src(f.path))}" controls preload="metadata" ${f.thumb ? `poster="${esc(f.thumb)}"` : ''}></${tag}>
+    <div class="marks"><button class="seg" data-mark="start">⟦ Début ici</button><button class="seg" data-mark="end">Fin ici ⟧</button><span class="mono" id="tpos"></span></div>`;
+  const m = box.querySelector(tag);
+  m.ontimeupdate = () => $('#tpos').textContent = fmtT(m.currentTime);
+  m.onerror = () => { box.innerHTML = `<p class="note">Aperçu impossible pour ce format dans Octool : écris les temps à la main.</p>`; box.dataset.p = f.path };
+}
+function mark(which) {
+  const m = $('#tplay video, #tplay audio'); if (!m) return;
+  const t = m.currentTime, k = ts.def.marks[which];
+  if (k == 'len') { const s = tsec(ts.v.start) || 0; if (t <= s) return toast('La fin doit être après le début.'); ts.v.len = (t - s).toFixed(1) }
+  else ts.v[k] = fmtT(t);
+  renderTool();
+}
+
+function renderTool() {
+  const d = ts.def, busy = !!ts.job;
+  if (d.soon) {
+    $('#tplay') && ($('#tplay').innerHTML = '', $('#tplay').dataset.p = '');
+    tin.innerHTML = `<div class="soon"><b>Bientôt disponible</b>${esc(d.soon)}</div>`; tf.innerHTML = '';
+    $('#tgo').hidden = true; $('#tout').textContent = 'Cet outil n\'est pas encore prêt.'; $('#terr').textContent = ''; return;
+  }
+  const c = ctx();
+  fixChoices(c);
+  $('#tgo').hidden = busy;
+  // entrée : lien analysé, ou fichiers avec ce qu'Octool y a trouvé
+  if (d.url) renderLink();
+  else {
+    const acc = d.accept ? d.accept.map(k => EXT[k].join(', .')).join(', .') : 'tous les fichiers';
+    tin.innerHTML = ts.files.map((f, j) => `<div class="fbox">${f.thumb ? `<img class="fth" src="${esc(f.thumb)}" alt="">` : `<span class="fth ic">${ICON[f.kind] || ICON.other}</span>`}<div><b>${esc(f.name)}</b><small>${esc(describe(f))}</small></div><button class="link" data-rm="${j}" aria-label="Retirer ${esc(f.name)}">Retirer</button></div>`).join('') +
+      (!ts.files.length || d.multi ? `<button class="fdrop" id="fpick"><b>${ts.files.length ? 'Ajouter un fichier' : 'Choisis un fichier'}</b>ou glisse-le n'importe où sur la fenêtre${d.accept ? ` · .${acc}` : ''}</button>` : '');
+  }
+  renderPlayer();
+  // blocage (ex. vidéo sans son) ou simple info : affichés avant les réglages
+  const ready = d.url ? c.info?.state == 'ok' : ts.files.length > 0;
+  const block = ready && d.check ? d.check(c).trim() : '', note = ready && !block && d.note ? d.note(c) : '';
+  const head = block ? `<p class="note warn">${esc(block)}</p>` : note ? `<p class="note">${esc(note)}</p>` : '';
+  const fields = block || (d.url && !ready) ? [] : visible(c);
+  tf.innerHTML = head + fields.map(fd => {
+    const v = ts.v[fd.k] ?? '', hint = val(fd.hint, c);
+    const body = fd.type == 'seg' ? `<div>${optsOf(fd, c).map(o => `<button class="seg" data-k="${fd.k}" data-v="${esc(o.v)}" aria-pressed="${v == o.v}"${o.off ? ' disabled' : ''}>${esc(o.n)}</button>`).join('')}</div>`
+      : fd.type == 'cards' ? `<div class="cards">${optsOf(fd, c).map(o => `<button class="card2" data-k="${fd.k}" data-v="${esc(o.v)}" aria-pressed="${v == o.v}"${o.off ? ' disabled' : ''}><b>${esc(o.n)}</b><small>${esc(o.s)}</small></button>`).join('')}</div>`
+        : fd.type == 'range' ? `<div><input type="range" data-k="${fd.k}" min="${fd.min}" max="${fd.max}" step="1" value="${v}" aria-label="${esc(fd.label)}"> <output>${v > 0 ? '+' : ''}${v}</output></div>`
+          : fd.type == 'file' ? `<div class="fbox"><div><b>${v ? esc(nameOf(v)) : 'Aucun fichier'}</b><small>.${fd.exts.join(', .')}</small></div><button class="link" data-file="${fd.k}">Choisir</button></div>`
+            : `<input type="text" data-k="${fd.k}" value="${esc(v)}" placeholder="${esc(fd.ph || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(val(fd.label, c))}">${hint ? `<small style="color:var(--ink2)">${esc(hint)}</small>` : ''}`;
+    return `<div class="fld"><span>${esc(val(fd.label, c))}</span>${body}${fd.type != 'text' && hint ? `<small style="color:var(--ink2)">${esc(hint)}</small>` : ''}</div>`;
+  }).join('');
+  const f = ts.files[0];
+  $('#tout').textContent = d.url ? `Dans ${DLDIR || 'Téléchargements'}.` : f ? `À côté du fichier d'origine, dans ${dirOf(f.path)}.` : 'Choisis d\'abord un fichier.';
+  $('#tgo').disabled = busy || !ready || !!block;
+}
+tv.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || ts.job) return;
+  if (b.dataset.k) { ts.v[b.dataset.k] = b.dataset.v; $('#terr').textContent = ''; renderTool(); return tf.querySelector(`[data-k="${b.dataset.k}"][data-v="${CSS.escape(b.dataset.v)}"]`)?.focus() }
+  if (b.dataset.rm) { ts.files.splice(+b.dataset.rm, 1); applyDefaults(); renderTool(); return (tin.querySelector('[data-rm], #fpick'))?.focus() }
+  if (b.id == 'fpick') return pickFiles();
+  if (b.dataset.mark) return mark(b.dataset.mark);
+  if (b.dataset.file) {
+    const fd = ts.def.fields.find(x => x.k == b.dataset.file);
+    const p = await T.dialog.open({ multiple: false, filters: [{ name: fd.label, extensions: fd.exts }] });
+    if (p) { ts.v[fd.k] = p; renderTool() }
+  }
+});
+tv.addEventListener('input', e => {
+  const k = e.target.dataset.k; if (!k) return;
+  ts.v[k] = e.target.type == 'range' ? +e.target.value : e.target.value;
+  if (e.target.type == 'range') e.target.nextElementSibling.textContent = (ts.v[k] > 0 ? '+' : '') + ts.v[k];
+  $('#terr').textContent = '';
+  // les notes qui dépendent d'un champ texte (ex. largeur → aperçu de taille) se mettent à jour sans perdre le curseur
+  const n = tf.querySelector('.note:not(.warn)'), t = ts.def.note && ts.def.note(ctx());
+  if (n && t) n.textContent = t;
+});
+async function pickFiles() {
+  const d = ts.def, exts = d.accept ? d.accept.flatMap(k => EXT[k]) : null;
+  const r = await T.dialog.open({ multiple: !!d.multi, filters: exts ? [{ name: 'Fichiers acceptés', extensions: exts }] : [] });
+  if (r) addInputs([].concat(r));
+}
+async function addInputs(paths) {
+  const d = ts.def;
+  if (d.url || d.soon) return;
+  const ok = paths.filter(p => !d.accept || d.accept.includes(kindOf(p)));
+  if (!ok.length) { $('#terr').textContent = `${ts.tool} n'accepte pas ce type de fichier.`; return }
+  tin.insertAdjacentHTML('beforeend', '<p class="note">Analyse du fichier…</p>');
+  const infos = (await Promise.all(ok.map(fileInfo))).filter(f => !d.accept || d.accept.includes(f.kind));
+  if (!infos.length) { $('#terr').textContent = `${ts.tool} n'accepte pas ce fichier.`; return renderTool() }
+  ts.files = d.multi ? ts.files.concat(infos) : infos.slice(0, 1);
+  applyDefaults();
+  $('#terr').textContent = ''; renderTool();
+}
+
+/* ---------- Lancement et progression ---------- */
+const q = $('#q'), stampEl = $('#stamp');
+const ENG = { ffmpeg: 'FFmpeg', 'yt-dlp': 'yt-dlp', 'gallery-dl': 'gallery-dl', tar: 'tar' };
+let engines = {};
+function setProg(p) {
+  const ind = p < 0, k = Math.max(0, Math.min(1, p));
+  $('#tprog').classList.toggle('indet', ind);
+  $('#tbar').style.strokeDashoffset = ind ? '' : 100 - k * 100;
+  $('#qbar').style.strokeDashoffset = ind ? 50 : 100 - k * 100;
+  const t = ind ? 'en cours…' : Math.round(k * 100) + ' %';
+  $('#tpct').textContent = t; $('#qp').textContent = t;
+}
+T.event.listen('job-line', e => {
+  const [id, line] = e.payload, j = ts.job; if (!j || id != j.id) return;
+  let m;
+  if ((m = line.match(/^out_time_us=(\d+)/)) && j.expect > 0) j.part = Math.min(1, m[1] / 1e6 / j.expect);
+  else if ((m = line.match(/^\[download\] Downloading item (\d+) of (\d+)/))) { j.item = +m[1]; j.items = +m[2]; j.part = (j.item - 1) / j.items; $('#qn').textContent = `${j.item} / ${j.items}` }
+  else if ((m = line.match(/^\[download\]\s+([\d.]+)%/))) j.part = j.items ? (j.item - 1 + m[1] / 100) / j.items : m[1] / 100;
+  else if (j.prog != 'ffmpeg' && /^(# )?[A-Za-z]:\\/.test(line)) { j.out = line.replace(/^# /, ''); return } // chemin final imprimé par yt-dlp / gallery-dl
+  else return;
+  setProg((j.n + (j.part || 0)) / j.total);
+});
+
+$('#tgo').onclick = async () => {
+  if (st.busy) return toast('Une tâche est déjà en cours.');
+  $('#terr').textContent = ''; $('#treveal').hidden = true;
+  let jobs;
+  try { jobs = ts.def.url ? await ts.def.build(ts.v, ts.info) : await ts.def.build(ts.files, ts.v) }
+  catch (err) { $('#terr').textContent = String(err); return }
+  const miss = [...new Set(jobs.map(j => j.prog))].filter(p => engines[p] === false);
+  if (miss.length) { $('#terr').textContent = `${miss.map(p => ENG[p] || p).join(', ')} n'est pas installé sur ce PC.`; return }
+
+  const label = ts.tool, src = ts.files[0], first = ts.def.url ? (ts.info.title || ts.info.url) : src.name;
+  st.busy = true; setMood('focus'); q.classList.remove('empty'); stampEl.classList.remove('go');
+  $('#qn').textContent = jobs.length > 1 && !ts.def.url ? `${jobs.length} fichiers` : first; $('#qa').textContent = label; $('#qe').textContent = '';
+  $('#tprog').hidden = false; $('#tgo').hidden = true; setProg(jobs.some(j => j.expect) ? 0 : -1);
+  say(`${label} lancé.`);
+  let err = null, last = null;
+  for (let n = 0; n < jobs.length && !err; n++) {
+    const j = ts.job = { ...jobs[n], id: crypto.randomUUID(), n, total: jobs.length };
+    if (!j.expect) setProg(jobs.length > 1 ? n / jobs.length : -1);
+    try { await invoke('run_job', { id: j.id, prog: j.prog, args: j.args }); last = j }
+    catch (x) { err = String(x) }
+  }
+  ts.job = null; st.busy = false; $('#tprog').hidden = true;
+  if (err) {
+    setMood('curious'); q.classList.add('empty'); $('#tgo').hidden = false;
+    $('#terr').textContent = err == 'Annulé.' ? 'Tâche annulée.' : explain(err);
+    toast(err == 'Annulé.' ? 'Tâche annulée' : '<b style="color:#F09595">Échec</b> ' + esc(label));
+    return renderTool();
+  }
+  const out = last.out, after = out ? await invoke('file_size', { path: out }) : 0;
+  const sz = src && after && jobs.length == 1 ? `${src.size} → ${size(after)}` + (src.bytes > after ? ` (−${Math.round((1 - after / src.bytes) * 100)} %)` : '') : after ? size(after) : '';
+  ts.last = out;
+  void stampEl.offsetWidth; stampEl.classList.add('go'); setMood('proud'); setProg(1);
+  $('#qe').textContent = 'terminé'; $('#tout').textContent = sz ? `Terminé : ${sz}.` : 'Terminé.';
+  $('#tgo').hidden = false; $('#treveal').hidden = !out;
+  if (out && ['video', 'image'].includes(kindOf(out))) fileInfo(out).then(o => { if (o.thumb && ts.last == out) $('#tout').insertAdjacentHTML('afterbegin', `<img class="rth" src="${esc(o.thumb)}" alt="Aperçu du résultat">`) });
+  toast(`<b>✓ Terminé</b>${esc(out ? nameOf(out) : first)}`); say(`Terminé : ${label}.`);
+  addRec({ n: out ? nameOf(out) : first, a: label.toLowerCase(), s: sz, out, sec: S[ts.sec].id, t: label });
+  setTimeout(() => { if (!st.busy) { setMood('curious'); q.classList.add('empty'); stampEl.classList.remove('go') } }, 3000);
+};
+$('#tcancel').onclick = () => ts.job && invoke('cancel_job', { id: ts.job.id });
+$('#treveal').onclick = () => ts.last && T.opener.revealItemInDir(ts.last);
+function explain(e) {
+  if (/introuvable/.test(e)) return e;
+  if (ts.def.url) return urlError(e);
+  if (/matches no streams/.test(e)) return 'Ce fichier n\'a pas la piste demandée.';
+  if (/codec not currently supported in container|Could not write header/.test(e)) return 'Ce format n\'accepte pas ces pistes telles quelles. Essaie la méthode « Compatible ».';
+  if (/Non-monotonous|Invalid data found/.test(e)) return 'Fichier illisible ou abîmé.';
+  if (/passphrase|encrypted|password/i.test(e)) return 'Cette archive est protégée par un mot de passe.';
+  return 'Le moteur a renvoyé une erreur :\n' + e.split('\n').slice(-3).join('\n');
+}
+
+/* ---------- Récents ---------- */
+const I = d => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON = {
+  video: I('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/>'),
+  audio: I('<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>'),
+  image: I('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9.5" r="1.8"/><path d="M3.5 18l5.5-5.5 4 4 2.5-2.5 5 5"/>'),
+  pdf: I('<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/><text x="12.5" y="17.5" font-size="5.6" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">PDF</text>'),
+  archive: I('<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M12 3v2m0 2v2m0 2v2"/><rect x="10.5" y="13" width="3" height="4" rx=".8"/>'),
+  folder: I('<path d="M3 6.5A1.5 1.5 0 014.5 5h4.2l2 2.2h8.8A1.5 1.5 0 0121 8.7v9.8a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>'),
+  other: I('<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>'),
+};
+const recKind = r => r.out && !extOf(nameOf(r.out)) ? 'folder' : kindOf(r.out || r.n);
+async function removeRec(i, li) {
+  const next = li.nextElementSibling?.querySelector('.rx') || li.previousElementSibling?.querySelector('.rx');
+  binItems.unshift(...st.rec.splice(i, 1)); saveBin(); localStorage.setItem('octool.rec', JSON.stringify(st.rec));
+  li.querySelectorAll('button').forEach(b => b.disabled = true);
+  if (window.crumpleToTrash) await window.crumpleToTrash(li);
+  renderRec(); updateBin(); say('Mis à la corbeille.');
+  (next && $('#rec').querySelector(`[aria-label="${CSS.escape(next.getAttribute('aria-label'))}"]`) || $('#rec').querySelector('.rx') || $('#k')).focus();
+}
+function addRec(r) { st.rec.unshift(r); st.rec.length = Math.min(st.rec.length, 5); localStorage.setItem('octool.rec', JSON.stringify(st.rec)); renderRec() }
+function renderRec() {
+  $('#rec').innerHTML = st.rec.length ? st.rec.map((r, i) => `<li><span class="ric">${ICON[recKind(r)] || ICON.other}</span><div class="rbody"><div class="rn">${esc(r.n)} <span>→ ${esc(r.a)}</span></div><div class="rs mono">${esc(r.s || '')}</div><div class="ra">${r.out ? `<button class="link" data-o="${i}">Afficher</button>` : ''}<button class="link" data-r="${i}">Refaire</button></div></div><button class="rx" data-x="${i}" aria-label="Retirer ${esc(r.n)} des récents" title="Retirer des récents">×</button></li>`).join('')
+    : '<li class="rs">Tes derniers travaux apparaîtront ici.</li>';
+}
+$('#rec').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.x != null) return removeRec(+b.dataset.x, b.closest('li'));
+  const r = st.rec[b.dataset.o ?? b.dataset.r];
+  if (b.dataset.o != null) return T.opener.revealItemInDir(r.out);
+  const i = idx(r.sec); openTool(i, D[`${r.sec}:${r.t}`] ? r.t : S[i].t[0]);
+};
+renderRec();
+$('#rec').addEventListener('keydown', e => {
+  if (e.key != 'Delete' && e.key != 'Backspace') return;
+  const x = e.target.closest('li')?.querySelector('.rx'); if (!x || x.disabled) return;
+  e.preventDefault(); removeRec(+x.dataset.x, x.closest('li'));
+});
+
+/* ---------- Corbeille : restaurer, oublier, ou supprimer vraiment le fichier créé ---------- */
+const binItems = JSON.parse(localStorage.getItem('octool.bin') || '[]');
+const saveBin = () => { binItems.length = Math.min(binItems.length, 50); localStorage.setItem('octool.bin', JSON.stringify(binItems)) };
+const binBtn = window.ctBin ? window.ctBin() : null;
+const binP = document.createElement('div');
+binP.id = 'binp'; binP.hidden = true; binP.setAttribute('role', 'dialog'); binP.setAttribute('aria-labelledby', 'binh');
+document.body.appendChild(binP);
+function updateBin() {
+  if (!binBtn) return;
+  const n = binItems.length;
+  binBtn.setAttribute('aria-label', `Corbeille, ${n ? n + ' élément' + (n > 1 ? 's' : '') : 'vide'}`);
+  binBtn.title = 'Corbeille';
+  let b = binBtn.querySelector('.ct-n'); if (!b) { b = document.createElement('span'); b.className = 'ct-n'; binBtn.appendChild(b) }
+  b.textContent = n; b.hidden = !n;
+  if (!binP.hidden) renderBin();
+}
+function renderBin() {
+  const n = binItems.length, files = binItems.filter(r => r.out).length;
+  binP.innerHTML = `<h3 id="binh">Corbeille</h3>` + (n ? `<p class="bsub">Restaure un élément, oublie-le (le fichier reste sur ton PC), ou supprime le fichier créé par Octool : il part dans la Corbeille de Windows. Tes fichiers d'origine ne sont jamais touchés.</p>
+    <ul>${binItems.map((r, i) => `<li><span class="ric">${ICON[recKind(r)] || ICON.other}</span><div class="rbody"><div class="rn">${esc(r.n)} <span>→ ${esc(r.a)}</span></div>
+      <div class="bact"><button class="link" data-b="restore" data-i="${i}">Restaurer</button><button class="link" data-b="forget" data-i="${i}">Oublier</button>${r.out ? `<button class="link danger" data-b="trash" data-i="${i}">Supprimer le fichier</button>` : ''}</div></div></li>`).join('')}</ul>
+    <div class="bfoot"><button class="seg" data-b="forget-all">Tout oublier</button>${files ? `<button class="seg danger" data-b="trash-all">Supprimer les ${files} fichier${files > 1 ? 's' : ''}</button>` : ''}</div>`
+    : `<p class="bsub">La corbeille est vide. Ce que tu retires des récents arrive ici.</p>`);
+}
+function openBin() { renderBin(); binP.hidden = false; binBtn.setAttribute('aria-expanded', 'true'); (binP.querySelector('button') || binP).focus() }
+function closeBin(refocus = true) { if (binP.hidden) return; binP.hidden = true; binBtn.setAttribute('aria-expanded', 'false'); if (refocus) binBtn.focus() }
+async function trashOut(items) {
+  const paths = items.filter(r => r.out).map(r => r.out); if (!paths.length) return false;
+  const one = paths.length == 1;
+  const ok = await T.dialog.ask(`${one ? `Supprimer « ${nameOf(paths[0])} » ?` : `Supprimer ces ${paths.length} fichiers ?`}\n\n${one ? 'Le fichier créé par Octool part' : 'Les fichiers créés par Octool partent'} dans la Corbeille de Windows : tu pourras encore ${one ? 'le' : 'les'} récupérer là-bas. Les fichiers d'origine ne sont pas touchés.`,
+    { title: 'Supprimer', kind: 'warning', okLabel: 'Supprimer', cancelLabel: 'Annuler' });
+  if (!ok) return false;
+  try { const n = await invoke('trash_files', { paths }); toast(`<b>Corbeille de Windows</b>${n ? `${n} fichier${n > 1 ? 's' : ''} supprimé${n > 1 ? 's' : ''}` : 'Fichier déjà absent'}`); return true }
+  catch (e) { toast(`<b style="color:#F09595">Échec</b> ${esc(e)}`); return false }
+}
+if (binBtn) {
+  binBtn.setAttribute('aria-haspopup', 'dialog'); binBtn.setAttribute('aria-expanded', 'false');
+  binBtn.onclick = () => binP.hidden ? openBin() : closeBin();
+  binP.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const i = +b.dataset.i, act = b.dataset.b;
+    if (act == 'restore') { st.rec.unshift(binItems.splice(i, 1)[0]); st.rec.length = Math.min(st.rec.length, 5); localStorage.setItem('octool.rec', JSON.stringify(st.rec)); renderRec(); say('Restauré dans les récents.') }
+    else if (act == 'forget') binItems.splice(i, 1);
+    else if (act == 'trash') { if (!await trashOut([binItems[i]])) return; binItems.splice(i, 1) }
+    else if (act == 'forget-all') binItems.length = 0;
+    else if (act == 'trash-all') { if (!await trashOut(binItems)) return; binItems.length = 0 }
+    saveBin(); updateBin();
+    (binP.querySelector(`[data-i="${Math.min(i, binItems.length - 1)}"]`) || binP.querySelector('button') || binBtn).focus();
+  };
+  document.addEventListener('pointerdown', e => { if (!binP.hidden && !binP.contains(e.target) && !binBtn.contains(e.target)) closeBin(false) });
+  updateBin();
+}
+
+/* ---------- Dépôt de fichiers (chemins réels via Tauri) ---------- */
+async function grabPaths(paths) {
+  const infos = await Promise.all(paths.map(fileInfo));
+  st.files = infos; const f = infos[0];
+  grab({ ...f, name: infos.length > 1 ? `${f.name} +${infos.length - 1}` : f.name });
+}
+T.event.listen('tauri://drag-enter', () => { if (tv.classList.contains('open')) $('#fpick')?.classList.add('over'); else if (st.sec < 0) { dz.classList.add('over'); look(0, 6) } });
+T.event.listen('tauri://drag-leave', () => { dz.classList.remove('over'); $('#fpick')?.classList.remove('over') });
+T.event.listen('tauri://drag-drop', e => {
+  dz.classList.remove('over'); const paths = e.payload.paths || []; if (!paths.length || ts.job) return;
+  tv.classList.contains('open') ? addInputs(paths) : grabPaths(paths);
+});
+$('#pick').onclick = async () => { const r = await T.dialog.open({ multiple: true }); if (r) grabPaths([].concat(r)) };
+const _release = release;
+release = function () { st.files = []; _release() };
+$('#dzReset').onclick = release;
+
+/* ---------- Centrage de la rose et moteurs ---------- */
+function center() {
+  OX = Math.max(0, (stage.clientWidth - 840) / 2); OY = Math.max(0, (stage.clientHeight - 722) / 2);
+  stage.style.setProperty('--ox', OX + 'px'); stage.style.setProperty('--oy', OY + 'px');
+}
+addEventListener('resize', center); center();
+invoke('engines').then(r => {
+  engines = r;
+  const miss = Object.keys(ENG).filter(k => !r[k]);
+  $('#eng').innerHTML = miss.length ? `<b>manque : ${miss.map(k => ENG[k]).join(', ')}</b>` : 'moteurs prêts';
+});
+
+/* ---------- Clavier : flèches entre les boutons, Échap = retour d'un cran ---------- */
+const DIRS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
+addEventListener('keydown', e => {
+  const a = document.activeElement;
+  if (e.key == 'Escape' && !binP.hidden) { e.preventDefault(); e.stopImmediatePropagation(); return closeBin() }
+  if (e.key == 'Escape' && tv.classList.contains('open') && a != $('#k')) { e.preventDefault(); e.stopImmediatePropagation(); return back() }
+  const d = DIRS[e.key];
+  if (!d || e.ctrlKey || e.altKey || !a || a.tagName != 'BUTTON' || a.closest('.seal')) return;
+  // on se déplace parmi les boutons visibles de la même zone, vers le plus proche dans la direction
+  const zone = a.closest('#toolv, #panel, #tabs, aside, #dz, #binp'); if (!zone) return;
+  const r0 = a.getBoundingClientRect(), x0 = r0.x + r0.width / 2, y0 = r0.y + r0.height / 2;
+  let best = null, bs = Infinity;
+  for (const b of zone.querySelectorAll('button:not([disabled]):not([hidden])')) {
+    const r = b.getBoundingClientRect(); if (b == a || !r.width) continue;
+    const dx = r.x + r.width / 2 - x0, dy = r.y + r.height / 2 - y0, along = dx * d[0] + dy * d[1];
+    if (along <= 4) continue;
+    const s = along + 2.5 * Math.abs(dx * d[1] + dy * d[0]);
+    if (s < bs) { bs = s; best = b }
+  }
+  if (best) { e.preventDefault(); best.focus() }
+}, true);

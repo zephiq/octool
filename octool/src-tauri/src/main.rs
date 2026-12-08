@@ -1,0 +1,190 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Tâches en cours : id → pid, pour pouvoir les annuler.
+#[derive(Default)]
+struct Jobs(Mutex<HashMap<String, u32>>);
+
+fn cmd(prog: &str) -> Command {
+    // tar et curl : toujours ceux de Windows, pas une autre version trouvée dans le PATH (ex. Git)
+    let sys = |exe: &str| format!(r"{}\System32\{exe}", std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()));
+    let path = match prog { "tar" => sys("tar.exe"), "curl" => sys("curl.exe"), p => p.to_string() };
+    let mut c = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // pas de fenêtre console
+    }
+    c
+}
+
+/// Lit un flux ligne par ligne, même si le texte n'est pas de l'UTF-8 valide.
+fn pump(r: impl Read, mut f: impl FnMut(String)) {
+    let mut br = BufReader::new(r);
+    let mut buf = Vec::new();
+    while br.read_until(b'\n', &mut buf).map(|n| n > 0).unwrap_or(false) {
+        f(String::from_utf8_lossy(&buf).trim_end().to_string());
+        buf.clear();
+    }
+}
+
+#[tauri::command]
+fn engines() -> HashMap<String, bool> {
+    [("ffmpeg", "-version"), ("ffprobe", "-version"), ("yt-dlp", "--version"), ("gallery-dl", "--version"), ("tar", "--version")]
+        .iter()
+        .map(|(e, a)| {
+            let ok = cmd(e).arg(a).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+            (e.to_string(), ok)
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn probe(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let o = cmd("ffprobe")
+            .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", &path])
+            .output()
+            .map_err(|e| format!("ffprobe introuvable : {e}"))?;
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Lance un moteur et renvoie toute sa sortie (analyse d'un lien, contenu d'une archive…).
+#[tauri::command]
+async fn capture(prog: String, args: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let o = cmd(&prog).args(&args).output().map_err(|e| format!("{prog} introuvable : {e}"))?;
+        if o.status.success() {
+            Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+        } else {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let lines: Vec<_> = err.lines().collect();
+            Err(lines[lines.len().saturating_sub(6)..].join("\n"))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Envoie des fichiers ou dossiers dans la Corbeille de Windows (récupérables). Ignore ceux qui n'existent plus.
+#[tauri::command]
+fn trash_files(paths: Vec<String>) -> Result<usize, String> {
+    let here: Vec<_> = paths.iter().filter(|p| std::path::Path::new(p).exists()).collect();
+    trash::delete_all(&here).map_err(|e| format!("Impossible de mettre à la corbeille : {e}"))?;
+    Ok(here.len())
+}
+
+/// Suit les redirections d'un lien court (vm.tiktok.com…) et renvoie l'adresse finale.
+#[tauri::command]
+async fn final_url(url: String) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        cmd("curl")
+            .args(["-sIL", "-m", "10", "-o", "NUL", "-w", "%{url_effective}", "-A", "Mozilla/5.0", &url])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|u| u.starts_with("http"))
+            .unwrap_or(url)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Lance un moteur ; chaque ligne de sortie part vers l'interface (événement « job-line »).
+fn run(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<(), String> {
+    let mut child = cmd(&prog)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{prog} introuvable : {e}"))?;
+    let jobs = app.state::<Jobs>();
+    jobs.0.lock().unwrap().insert(id.clone(), child.id());
+    let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (a, i) = (app.clone(), id.clone());
+    let t_out = std::thread::spawn(move || pump(out, |l| { let _ = a.emit("job-line", (&i, &l)); }));
+    let (a, i) = (app.clone(), id.clone());
+    let t_err = std::thread::spawn(move || {
+        let mut tail: Vec<String> = Vec::new();
+        pump(err, |l| {
+            let _ = a.emit("job-line", (&i, &l));
+            tail.push(l);
+            if tail.len() > 12 { tail.remove(0); }
+        });
+        tail
+    });
+    let status = child.wait().map_err(|e| e.to_string());
+    let _ = t_out.join();
+    let tail = t_err.join().unwrap_or_default();
+    let cancelled = jobs.0.lock().unwrap().remove(&id).is_none();
+    match status? {
+        _ if cancelled => Err("Annulé.".into()),
+        s if s.success() => Ok(()),
+        _ => Err(tail.join("\n")),
+    }
+}
+
+#[tauri::command]
+async fn run_job(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || run(app, id, prog, args)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_job(jobs: State<Jobs>, id: String) {
+    if let Some(pid) = jobs.0.lock().unwrap().remove(&id) {
+        let _ = cmd("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+    }
+}
+
+#[tauri::command]
+fn write_temp(name: String, content: String) -> Result<String, String> {
+    let p = std::env::temp_dir().join(name);
+    std::fs::write(&p, content).map_err(|e| e.to_string())?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn make_dir(path: String) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| e.to_string())
+}
+
+/// Renvoie un chemin libre : « nom (2).ext », « nom (3).ext »… si le fichier existe déjà.
+#[tauri::command]
+fn unique_path(path: String) -> String {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return path;
+    }
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..1000)
+        .map(|n| p.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|c| !c.exists())
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or(path)
+}
+
+#[tauri::command]
+fn file_size(path: String) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(Jobs::default())
+        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files])
+        .run(tauri::generate_context!())
+        .expect("Octool n'a pas pu démarrer");
+}

@@ -1,0 +1,9 @@
+# dépendances et compilation
+node_modules/
+octool/src-tauri/target/
+octool/src-tauri/gen/schemas/
+# réglages locaux
+.claude/
+*.log
+.DS_Store
+Thumbs.db
