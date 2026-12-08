@@ -245,6 +245,17 @@ aside{padding:30px 30px 18px;display:flex;flex-direction:column;gap:34px;min-hei
 .link.danger,.seg.danger{color:var(--ver)}.seg.danger{border-color:var(--ver)}
 .bfoot{display:flex;gap:6px;margin-top:12px;flex-wrap:wrap}
 .foot{padding-right:58px}
+#setup{position:fixed;inset:0;z-index:9500;display:grid;place-items:center;background:rgba(27,26,34,.35)}
+#setup[hidden]{display:none}
+.sbox{width:480px;max-width:92vw;background:var(--washi);border:1.5px solid var(--ink);border-radius:10px;padding:26px 28px 22px;box-shadow:0 20px 60px rgba(27,26,34,.3)}
+.sbox h2{font:600 30px 'Fraunces',serif;margin:0 0 8px}
+.sbox p{color:var(--ink2);font-size:14px}
+.sbox ul{list-style:none;padding:0;margin:16px 0}
+.sbox li{position:relative;display:flex;justify-content:space-between;align-items:center;padding:10px 0;box-shadow:inset 0 -1px 0 rgba(27,26,34,.1)}
+.sbox li small{display:block;color:var(--ink2);font-size:12.5px}
+.sbox li.ok span{color:var(--jade);font-weight:700}
+.sbox li i{position:absolute;left:0;bottom:0;height:2px;width:var(--p);background:var(--abys);transition:width .4s}
+.sact{display:flex;gap:10px;align-items:center;margin-top:8px}
 .fbox{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:6px;background:rgba(27,26,34,.04)}
 .fbox b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
 .fbox small{color:var(--ink2);font-size:12.5px}

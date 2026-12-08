@@ -870,16 +870,72 @@ function center() {
   stage.style.setProperty('--ox', OX + 'px'); stage.style.setProperty('--oy', OY + 'px');
 }
 addEventListener('resize', center); center();
-invoke('engines').then(r => {
-  engines = r;
-  const miss = Object.keys(ENG).filter(k => !r[k]);
-  $('#eng').innerHTML = miss.length ? `<b>manque : ${miss.map(k => ENG[k]).join(', ')}</b>` : 'moteurs prêts';
-});
+/* ---------- Premier lancement : téléchargement des moteurs officiels ---------- */
+const ENGINES = [
+  { ids: ['ffmpeg', 'ffprobe'], name: 'FFmpeg', what: 'vidéo, son et images', mb: 114, zip: true, url: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' },
+  { ids: ['yt-dlp'], name: 'yt-dlp', what: 'téléchargement de vidéos', mb: 23, url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' },
+  { ids: ['gallery-dl'], name: 'gallery-dl', what: 'photos TikTok et galeries', mb: 22, url: 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe' },
+];
+const setupEl = document.createElement('div');
+setupEl.id = 'setup'; setupEl.hidden = true; setupEl.setAttribute('role', 'dialog'); setupEl.setAttribute('aria-modal', 'true'); setupEl.setAttribute('aria-labelledby', 'suh');
+document.body.appendChild(setupEl);
+let setupBusy = false, setupJob = null;
+const missingEngines = () => ENGINES.filter(e => e.ids.some(id => engines[id] === false));
+function renderSetup(state = {}) {
+  const miss = missingEngines(), total = miss.reduce((a, e) => a + e.mb, 0);
+  setupEl.innerHTML = `<div class="sbox"><h2 id="suh">Préparer Octool</h2>
+    <p>Pour travailler sans internet, Octool a besoin de quelques moteurs open source. Ils sont téléchargés <b>une seule fois</b> depuis leurs sites officiels, puis tout marche hors ligne.</p>
+    <ul>${miss.map(e => { const st = state[e.name] || {}; return `<li class="${st.done ? 'ok' : ''}"><div><b>${e.name}</b><small>${e.what} · ${e.mb} Mo</small></div><span class="mono">${st.done ? '✓' : st.err ? '✗' : st.pct != null ? st.pct + ' %' : ''}</span>${st.pct != null && !st.done ? `<i style="--p:${st.pct}%"></i>` : ''}</li>` }).join('')}</ul>
+    ${state.err ? `<p class="note warn">${esc(state.err)}</p>` : ''}
+    <div class="sact">${setupBusy ? '<button class="seg" id="sucancel">Annuler</button>' : `<button class="cta" id="sugo"><span class="bite">${state.err ? 'Réessayer' : `Télécharger (≈ ${total} Mo)`}</span></button><button class="seg" id="sulater">Plus tard</button>`}</div></div>`;
+  setupEl.querySelector('#sugo')?.addEventListener('click', runSetup);
+  setupEl.querySelector('#sulater')?.addEventListener('click', closeSetup);
+  setupEl.querySelector('#sucancel')?.addEventListener('click', () => { setupBusy = false; setupJob && invoke('cancel_job', { id: setupJob }) });
+}
+function openSetup() { if (!missingEngines().length) return; renderSetup(); setupEl.hidden = false; setupEl.querySelector('button')?.focus() }
+function closeSetup() { setupEl.hidden = true; $('#eng button')?.focus() }
+async function runSetup() {
+  const dir = await invoke('engines_dir'), state = {};
+  setupBusy = true; renderSetup(state);
+  try {
+    for (const e of missingEngines()) {
+      const dest = `${dir}\\${e.zip ? e.ids[0] + '.zip' : e.ids[0] + '.exe'}`, part = dest + '.part';
+      state[e.name] = { pct: 0 }; renderSetup(state);
+      setupJob = crypto.randomUUID();
+      const poll = setInterval(async () => { const b = await invoke('file_size', { path: part }); state[e.name].pct = Math.min(99, Math.round(b / (e.mb * 1048576) * 100)); renderSetup(state) }, 500);
+      try { await invoke('run_job', { id: setupJob, prog: 'curl', args: ['-L', '--fail', '-sS', '--retry', '2', '-o', part, e.url] }) }
+      finally { clearInterval(poll) }
+      if (!setupBusy) throw 'Annulé.';
+      if (e.zip) {
+        await invoke('run_job', { id: crypto.randomUUID(), prog: 'tar', args: ['-xf', part, '--strip-components', '2', '-C', dir, ...e.ids.map(id => `*/bin/${id}.exe`)] });
+        await invoke('remove_file', { path: part });
+      } else await invoke('capture', { prog: 'cmd', args: ['/c', 'move', '/y', part, dest] });
+      state[e.name] = { done: true }; renderSetup(state);
+    }
+    setupBusy = false;
+    await refreshEngines();
+    if (missingEngines().length) throw 'Un moteur ne démarre pas après le téléchargement.';
+    closeSetup(); toast('<b>✓ Octool est prêt</b>Tous les moteurs sont installés.');
+  } catch (err) {
+    setupBusy = false;
+    for (const k in state) if (!state[k].done) state[k] = { err: true };
+    state.err = err == 'Annulé.' ? 'Téléchargement annulé.' : `Le téléchargement n'a pas abouti. Vérifie ta connexion internet.\n${String(err).split('\n').pop()}`;
+    renderSetup(state);
+  }
+}
+async function refreshEngines() {
+  engines = await invoke('engines');
+  const miss = Object.keys(ENG).filter(k => !engines[k]);
+  $('#eng').innerHTML = miss.length ? `<button class="link" id="engfix"><b>manque : ${miss.map(k => ENG[k]).join(', ')}</b></button>` : 'moteurs prêts';
+  $('#engfix')?.addEventListener('click', openSetup);
+}
+refreshEngines().then(openSetup);
 
 /* ---------- Clavier : flèches entre les boutons, Échap = retour d'un cran ---------- */
 const DIRS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
 addEventListener('keydown', e => {
   const a = document.activeElement;
+  if (!setupEl.hidden) { if (e.key == 'Escape' && !setupBusy) { e.preventDefault(); e.stopImmediatePropagation(); closeSetup() } return }
   if (e.key == 'Escape' && !binP.hidden) { e.preventDefault(); e.stopImmediatePropagation(); return closeBin() }
   if (e.key == 'Escape' && tv.classList.contains('open') && a != $('#k')) { e.preventDefault(); e.stopImmediatePropagation(); return back() }
   const d = DIRS[e.key];

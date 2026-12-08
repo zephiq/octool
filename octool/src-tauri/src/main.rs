@@ -11,7 +11,20 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[derive(Default)]
 struct Jobs(Mutex<HashMap<String, u32>>);
 
+/// Dossier des moteurs téléchargés par Octool (%LOCALAPPDATA%\app.octool.desktop\engines).
+static ENG_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 fn cmd(prog: &str) -> Command {
+    // un moteur téléchargé par Octool passe avant celui du PATH
+    if let Some(p) = ENG_DIR.get().map(|d| d.join(format!("{prog}.exe"))).filter(|p| p.exists()) {
+        let mut c = Command::new(p);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        return c;
+    }
     // tar et curl : toujours ceux de Windows, pas une autre version trouvée dans le PATH (ex. Git)
     let sys = |exe: &str| format!(r"{}\System32\{exe}", std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()));
     let path = match prog { "tar" => sys("tar.exe"), "curl" => sys("curl.exe"), p => p.to_string() };
@@ -73,6 +86,16 @@ async fn capture(prog: String, args: Vec<String>) -> Result<String, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn engines_dir() -> String {
+    ENG_DIR.get().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn remove_file(path: String) {
+    let _ = std::fs::remove_file(path);
 }
 
 /// Envoie des fichiers ou dossiers dans la Corbeille de Windows (récupérables). Ignore ceux qui n'existent plus.
@@ -184,7 +207,16 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
-        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files])
+        .setup(|app| {
+            use tauri::Manager;
+            if let Ok(d) = app.path().app_local_data_dir() {
+                let d = d.join("engines");
+                let _ = std::fs::create_dir_all(&d);
+                let _ = ENG_DIR.set(d);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, engines_dir, remove_file])
         .run(tauri::generate_context!())
         .expect("Octool n'a pas pu démarrer");
 }
