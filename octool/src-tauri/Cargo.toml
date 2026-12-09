@@ -16,6 +16,8 @@ serde_json = "1"
 tiny_http = "0.12"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 getrandom = "0.2"
+tract-onnx = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 
 [profile.release]
 strip = true

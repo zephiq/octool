@@ -370,7 +370,19 @@ const D = {
       }));
     },
   },
-  'image:Détourage': SOON("Le détourage par IA (rembg) arrive bientôt. Son modèle (≈ 170 Mo) sera téléchargé au premier usage."),
+  'image:Détourage': {
+    accept: ['image'], multi: true, raw: true, desc: 'Retire le fond d\'une ou plusieurs images grâce à une IA qui tourne sur ton PC. Le résultat est un PNG posé à côté de l\'original. Le modèle (≈ 170 Mo) est téléchargé au premier usage.',
+    check: c => (x => x ? `« ${x.name} » : formats acceptés JPG, PNG, WEBP et BMP.` : '')(c.files.find(f => !['jpg', 'jpeg', 'png', 'webp', 'bmp'].includes(extOf(f.name))))
+      || (c.v.fond == 'c' && !/^#?[0-9a-f]{6}$/i.test(c.v.col.trim()) ? 'Écris la couleur comme #FF0000 (rouge) ou #00B140 (vert).' : ''),
+    note: c => c.files.length ? `Compte quelques secondes par image${c.files.length > 1 ? ` (${c.files.length} images)` : ''}. Marche mieux quand le sujet se détache bien du fond.` : '',
+    fields: [{ k: 'fond', label: 'Fond', type: 'seg', def: 'none', opts: [['none', 'Transparent'], ['#FFFFFF', 'Blanc'], ['c', 'Couleur']] },
+    { k: 'col', label: 'Couleur', type: 'text', def: '#00B140', ph: '#RRVVBB', hint: 'Code couleur, par exemple #FF0000 pour du rouge.', show: v => v.fond == 'c' }],
+    build: async (files, v) => {
+      const bg = v.fond == 'none' ? null : v.fond == 'c' ? v.col.trim() : v.fond, jobs = [];
+      for (const f of files) { const out = await outPath(f, 'détouré', 'png'); jobs.push({ prog: 'detourage', cmd: 'detour', args: { input: f.path, output: out, bg }, out, expect: 0 }) }
+      return jobs;
+    },
+  },
   'image:Upscale IA': {
     accept: ['image'], multi: true, desc: 'Agrandit une image 4 fois en recréant les détails, grâce à une IA qui tourne sur ton PC (avec la carte graphique). Le moteur (≈ 45 Mo) est téléchargé au premier usage.',
     check: c => (x => x ? `« ${x.name} » : formats acceptés JPG, PNG et WEBP.` : '')(c.files.find(f => !['jpg', 'jpeg', 'png', 'webp'].includes(extOf(f.name)))),
@@ -939,7 +951,7 @@ $('#tgo').onclick = async () => {
   for (let n = 0; n < jobs.length && !err; n++) {
     const j = ts.job = { ...jobs[n], id: crypto.randomUUID(), n, total: jobs.length };
     if (!(j.expect > 0)) setProg(jobs.length > 1 ? n / jobs.length : -1);
-    try { await invoke('run_job', { id: j.id, prog: j.prog, args: j.args }); last = j }
+    try { await (j.cmd ? invoke(j.cmd, j.args) : invoke('run_job', { id: j.id, prog: j.prog, args: j.args })); last = j }
     catch (x) {
       err = String(x);
       // pas de fichier cassé laissé à côté de l'original
@@ -967,7 +979,7 @@ $('#tgo').onclick = async () => {
 $('#tcancel').onclick = () => ts.job && invoke('cancel_job', { id: ts.job.id });
 $('#treveal').onclick = () => ts.last && T.opener.revealItemInDir(ts.last);
 function explain(e) {
-  if (/introuvable/.test(e)) return e;
+  if (/introuvable/.test(e) || ts.def.raw) return e;
   if (ts.def.url) return urlError(e);
   if (/matches no streams/.test(e)) return 'Ce fichier n\'a pas la piste demandée.';
   if (/codec not currently supported in container|Could not write header/.test(e)) return 'Ce format n\'accepte pas ces pistes telles quelles. Essaie la méthode « Compatible ».';
@@ -1098,6 +1110,7 @@ const ENGINES = [
   { ids: ['yt-dlp'], name: 'yt-dlp', what: 'téléchargement de vidéos', mb: 23, url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' },
   { ids: ['mutool'], name: 'MuPDF', what: 'documents PDF', mb: 90, zip: true, inner: '*/', strip: 1, url: 'https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip' },
   { ids: ['realesrgan-ncnn-vulkan'], name: 'Agrandissement IA', what: 'agrandir les images', mb: 44, zip: true, strip: 0, lazy: true, files: ['realesrgan-ncnn-vulkan.exe', 'vcomp140.dll', 'models/realesrgan-x4plus.*', 'models/realesrgan-x4plus-anime.*'], url: 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip' },
+  { ids: ['detourage'], name: 'Détourage IA', what: 'retirer le fond des images', mb: 171, lazy: true, file: 'isnet-general-use.onnx', url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx' },
   { ids: ['gallery-dl'], name: 'gallery-dl', what: 'photos et galeries', mb: 22, url: 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe' },
 ];
 const setupEl = document.createElement('div');
@@ -1124,7 +1137,7 @@ async function runSetup() {
   setupBusy = true; renderSetup(state);
   try {
     for (const e of missingEngines()) {
-      const dest = `${dir}\\${e.zip ? e.ids[0] + '.zip' : e.ids[0] + '.exe'}`, part = dest + '.part';
+      const dest = `${dir}\\${e.file || (e.zip ? e.ids[0] + '.zip' : e.ids[0] + '.exe')}`, part = dest + '.part';
       state[e.name] = { pct: 0 }; renderSetup(state);
       setupJob = crypto.randomUUID();
       const poll = setInterval(async () => { const b = await invoke('file_size', { path: part }); state[e.name].pct = Math.min(99, Math.round(b / (e.mb * 1048576) * 100)); renderSetup(state) }, 500);
