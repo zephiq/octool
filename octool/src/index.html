@@ -288,6 +288,7 @@ aside{padding:30px 30px 18px;display:flex;flex-direction:column;gap:34px;min-hei
 .soon{padding:18px 20px;border-radius:6px;background:rgba(31,78,121,.07);color:var(--ink);max-width:560px}
 .soon b{display:block;font:400 19px 'Fraunces',serif;margin-bottom:4px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.qr svg{width:240px;height:240px;display:block;margin:0 auto;background:#fff;border-radius:6px}.qurl{word-break:break-all;font-size:12px;text-align:center;user-select:all}#recvl{padding-left:18px}#tout .sact{display:flex;flex-direction:column;gap:8px;align-items:stretch;margin-top:10px}#tout .note{font-size:12px}
 </style>
 </head>
 <body>
@@ -398,10 +399,10 @@ const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const f=n=>Math.round(n*10)/10;
 // Ordre = l'anneau, de gauche à droite en passant par le haut (les flèches suivent cet ordre)
 const S=[
- {id:'arch',n:'Archives',f:'ZIP · 7Z · RAR · TAR',a:170,L:180,b:.3,c:-1,t:['Extraire','Créer']},
+ {id:'arch',n:'Archives',f:'ZIP · TAR · 7Z · RAR',a:170,L:180,b:.3,c:-1,t:['Extraire','Créer']},
  {id:'image',n:'Images',f:'JPG · PNG · WEBP · HEIC',a:203,L:198,b:.3,c:-1,t:['Convertir','Compresser','Redimensionner','Détourage','Upscale IA']},
  {id:'audio',n:'Audio',f:'MP3 · WAV · FLAC · OGG',a:236,L:205,b:.25,c:-1,t:['Convertir','Couper','Fusionner','Réduire le bruit','Égaliseur','Volume','Enregistrer']},
- {id:'video',n:'Vidéo',f:'MP4 · MKV · MOV · WEBM',a:270,L:205,b:.12,c:-.9,t:['Convertir','Compresser','Couper','Fusionner','Éditer','Sous-titres','Vers GIF','Upscale IA','60 FPS']},
+ {id:'video',n:'Vidéo',f:'MP4 · MKV · MOV · WEBM',a:270,L:205,b:.12,c:-.9,t:['Convertir','Compresser','Couper','Fusionner','Éditer','Sous-titres','Vers GIF','60 FPS']},
  {id:'pdf',n:'PDF',f:'PDF · JPG · PNG',a:304,L:205,b:-.25,c:1,t:['Fusionner','Découper','Compresser','OCR','Signer','Protéger','PDF ↔ images','Filigrane']},
  {id:'send',n:'Envoyer',f:'Wi-Fi local · QR code',a:337,L:198,b:-.3,c:1,t:['Vers téléphone','Vers PC','QR code']},
  {id:'dl',n:'Téléchargement',f:'Lien → vidéo · audio · photos',a:370,L:180,b:-.3,c:1,t:['Télécharger']}];
@@ -412,7 +413,7 @@ const C={
  audio:{audio:['Convertir','Couper','Fusionner','Réduire le bruit','Égaliseur','Volume'],arch:['Créer'],send:'*'},
  archive:{arch:['Extraire'],send:'*'}, other:{arch:['Créer'],send:'*'}};
 const KL={video:'vidéo',image:'image',audio:'audio',pdf:'document PDF',archive:'archive',other:'fichier'};
-const st={file:null,act:-1,sec:-1,tool:null,busy:false,rec:JSON.parse(localStorage.getItem('octool.rec')||'[]')};
+const st={file:null,act:-1,sec:-1,tool:null,busy:false,rec:(()=>{try{const v=JSON.parse(localStorage.getItem('octool.rec')||'[]');return Array.isArray(v)?v.filter(r=>r&&typeof r.n=='string'):[]}catch{return[]}})()};
 const okT=s=>{const v=st.file&&(C[st.file.kind]||C.other)[s.id];return v=='*'?s.t:v||[]};
 const idx=id=>S.findIndex(s=>s.id==id);
 
@@ -582,7 +583,7 @@ const SYN={
  'Éditer':'modifier editer edit vitesse ralentir accelerer recadrer crop pivoter rotation tourner retourner miroir inverser montage',
  'Sous-titres':'sous titre soustitre subtitles subtitle srt vtt legende transcription transcrire texte',
  'Vers GIF':'gif anime animation meme boucle',
- 'Upscale IA':'upscale upscaling amelioration ameliorer agrandir augmenter resolution qualite nettete net 4k hd full ia ai intelligence artificielle super enhance flou pixelise realesrgan',
+ 'Upscale IA':'upscale upscaling amelioration ameliorer agrandir augmenter resolution qualite nettete net 4k hd full ia ai intelligence artificielle super enhance flou pixelise',
  '60 FPS':'fps fluidite fluide images par seconde interpolation frame rate saccade ralenti rife',
  'Réduire le bruit':'bruit souffle debruiter nettoyer denoise parasite gresillement vent clean',
  'Égaliseur':'egaliseur equalizer eq basses aigus graves bass treble frequences',
@@ -599,7 +600,7 @@ const SYN={
  'Extraire':'decompresser dezipper unzip ouvrir zip rar 7z unrar archive',
  'Créer':'creer archive zipper zip archiver rassembler 7z',
  'dl:Télécharger':'telecharger youtube lien url download tiktok instagram twitter x video telechargement dl musique mp3 chanson son audio photo diaporama',
- 'Vers téléphone':'telephone portable mobile iphone android smartphone envoyer partager transferer airdrop wifi',
+ 'Vers téléphone':'telephone portable mobile iphone android smartphone envoyer partager transferer wifi',
  'Vers PC':'pc ordinateur mac laptop transferer envoyer partager',
  'QR code':'qr qrcode code scanner partager'};
 const STOP=new Set('le la les l un une des de du d pour en a au aux mon ma mes je j veux faire comment avec sur dans et ou un mettre rendre plus moins tres trop'.split(' '));

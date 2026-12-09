@@ -59,7 +59,7 @@ async function fileInfo(path) {
   }
   if (f.kind == 'archive') {
     try {
-      const list = (await invoke('capture', { prog: 'tar', args: ['-tf', path] })).split(/\r?\n/).filter(Boolean);
+      const list = (await invoke('capture', { prog: 'tar', args: ['-tf', path] })).split(/\r?\n/).filter(x => x && !/(^|\/)(__MACOSX\/|\._)/.test(x.replace(/\\/g, '/')));
       f.entries = list.filter(x => !x.endsWith('/')).length;
       const tops = new Set(list.map(x => x.replace(/\\/g, '/').split('/')[0]));
       f.top = tops.size == 1 && list.some(x => /[\\/]/.test(x)) ? [...tops][0] : null;
@@ -67,7 +67,7 @@ async function fileInfo(path) {
   }
   if (f.kind == 'pdf') {
     try {
-      const out = await invoke('capture', { prog: 'mutool', args: ['info', path] });
+      const out = await invoke('capture', { prog: 'mutool', args: ['info', path, '1'] });
       f.pages = parseInt(out.match(/Pages:\s*(\d+)/)?.[1]) || null;
       f.locked = /Encryption/i.test(out) && /password/i.test(out);
     } catch (e) { f.locked = /password/i.test(String(e)); f.broken = !f.locked }
@@ -85,16 +85,23 @@ async function outPath(f, suffix, ext) {
 }
 
 /* ---------- Recettes FFmpeg ---------- */
-const FF = a => ({ prog: 'ffmpeg', args: ['-hide_banner', '-y', '-nostats', '-progress', 'pipe:1', ...a] });
+const EVEN = 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+const FF = a => {
+  a = [...a];
+  if (a.includes('libx264') && !a.includes('-filter_complex')) { const i = a.indexOf('-vf'); i >= 0 ? a[i + 1] += ',' + EVEN : a.splice(a.indexOf('-c:v'), 0, '-vf', EVEN) }
+  return { prog: 'ffmpeg', args: ['-hide_banner', '-y', '-nostats', '-progress', 'pipe:1', ...a] };
+};
+// son copié dans un MP4 seulement si ce conteneur l'accepte, sinon AAC
+const aToMp4 = f => f.acodec && !COPY_OK.mp4.a.includes(f.acodec) ? AAC : ['-c:a', 'copy'];
 const X264 = (crf = 20, preset = 'medium') => ['-c:v', 'libx264', '-crf', String(crf), '-preset', preset, '-pix_fmt', 'yuv420p'];
 const AAC = ['-c:a', 'aac', '-b:a', '160k'];
 const ACODEC = {
-  mp3: ['-c:a', 'libmp3lame', '-q:a', '2'], m4a: ['-c:a', 'aac', '-b:a', '192k'], aac: ['-c:a', 'aac', '-b:a', '192k'],
+  mp3: ['-c:a', 'libmp3lame', '-q:a', '2', '-ac', '2'], m4a: ['-c:a', 'aac', '-b:a', '192k'], aac: ['-c:a', 'aac', '-b:a', '192k'],
   opus: ['-c:a', 'libopus', '-b:a', '128k'], ogg: ['-c:a', 'libvorbis', '-q:a', '5'], flac: ['-c:a', 'flac'], wav: ['-c:a', 'pcm_s16le'],
 };
 const audioOut = f => ACODEC[extOf(f.name)] || [];
 // filtres audio sur une vidéo : on garde l'image telle quelle
-const keepVideo = f => f.kind == 'video' ? ['-c:v', 'copy', ...AAC] : audioOut(f);
+const keepVideo = f => f.kind == 'video' ? ['-map', '0:v?', '-map', '0:a', '-c:v', 'copy', ...(extOf(f.name) == 'webm' ? ACODEC.opus : ['mkv', 'mov'].includes(extOf(f.name)) ? AAC : AAC)] : audioOut(f);
 const one = fn => async (files, v) => [await fn(files[0], v)];
 const needSound = c => c.f && c.f.kind == 'video' && c.f.audio === 0 ? 'Cette vidéo n\'a pas de son : rien à traiter.' : '';
 // image avec transparence vers un format qui n'en a pas : on pose l'image sur du blanc
@@ -117,7 +124,6 @@ const cutFields = [
   TIME('start', 'Début', '0:00'), { ...TIME('end', 'Fin', ''), def: f => f?.dur ? dur(f.dur) : '', hint: c => c.f?.dur ? `Le fichier dure ${dur(c.f.dur)}.` : 'Format 1:30 ou 0:01:30' },
   { k: 'mode', label: 'Méthode', type: 'cards', def: 'copy', opts: [['copy', 'Instantané', "Sans réencodage, coupe à l'image clé la plus proche"], ['precis', 'Précis', "À l'image près, un peu plus long"]] },
 ];
-const UPSCALE = SOON("L'agrandissement par IA (Real-ESRGAN) arrive dans une prochaine version. Son moteur (≈ 50 Mo) sera téléchargé au premier usage.");
 
 // Conteneurs qui acceptent les pistes telles quelles (sinon il faut réencoder)
 const COPY_OK = {
@@ -215,7 +221,7 @@ const D = {
       const r = { '90° ↻': 'transpose=1', '90° ↺': 'transpose=2', '180°': 'transpose=1,transpose=1' }[v.rot]; if (r) vf.push(r);
       const m = { Horizontal: 'hflip', Vertical: 'vflip' }[v.mir]; if (m) vf.push(m);
       if (!vf.length) throw 'Choisis au moins une modification.';
-      const a = !f.audio ? ['-an'] : af.length ? ['-af', af.join(','), ...AAC] : ['-c:a', 'copy'];
+      const a = !f.audio ? ['-an'] : af.length ? ['-af', af.join(','), ...AAC] : aToMp4(f);
       const out = await outPath(f, 'édité', 'mp4');
       return { ...FF(['-i', f.path, '-vf', vf.join(','), ...X264(20), ...a, out]), out, expect: f.dur / sp };
     }),
@@ -243,7 +249,7 @@ const D = {
       if (!v.srt) throw 'Choisis le fichier de sous-titres à incruster.';
       const p = v.srt.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
       const out = await outPath(f, 'sous-titré', 'mp4');
-      return { ...FF(['-i', f.path, '-vf', `subtitles='${p}'`, ...X264(20), '-c:a', 'copy', out]), out, expect: f.dur };
+      return { ...FF(['-i', f.path, '-vf', `subtitles='${p}'`, ...X264(20), ...aToMp4(f), out]), out, expect: f.dur };
     }),
   },
   'video:Vers GIF': {
@@ -260,14 +266,13 @@ const D = {
       return { ...FF(['-ss', String(s), '-t', String(l), '-i', f.path, '-vf', `fps=${v.fps},scale=${v.w}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`, '-loop', '0', out]), out, expect: l };
     }),
   },
-  'video:Upscale IA': UPSCALE,
   'video:60 FPS': {
     accept: ['video'], desc: 'Rend le mouvement plus fluide en calculant des images intermédiaires. Version sans IA pour l\'instant : c\'est lent, compte environ le temps réel ou plus.',
     check: c => c.f?.fps >= 59 ? `Cette vidéo est déjà à ${Math.round(c.f.fps)} images par seconde.` : '',
     fields: [{ k: 'fps', label: 'Images par seconde', type: 'seg', def: '60', opts: c => ['50', '60'].filter(x => !c.f?.fps || +x > c.f.fps + 1), hint: c => c.f?.fps ? `Actuellement : ${Math.round(c.f.fps)} images par seconde.` : '' }],
     build: one(async (f, v) => {
       const out = await outPath(f, `${v.fps} fps`, 'mp4');
-      return { ...FF(['-i', f.path, '-vf', `minterpolate=fps=${v.fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`, ...X264(20), '-c:a', 'copy', out]), out, expect: f.dur };
+      return { ...FF(['-i', f.path, '-vf', `minterpolate=fps=${v.fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`, ...X264(20), ...aToMp4(f), out]), out, expect: f.dur };
     }),
   },
 
@@ -315,7 +320,8 @@ const D = {
     fields: [{ k: 'mode', label: 'Action', type: 'cards', def: 'norm', opts: [['norm', 'Normaliser', 'Volume régulier au niveau standard (−16 LUFS)'], ['gain', 'Ajuster', 'Monter ou baisser de quelques décibels']] },
     { k: 'gain', label: 'Gain (dB)', type: 'range', min: -20, max: 20, def: 6, show: v => v.mode == 'gain' }],
     build: one(async (f, v) => {
-      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11' : `volume=${v.gain}dB`, out = await outPath(f, 'volume', extOf(f.name));
+      if (v.mode != 'norm' && !+v.gain) throw 'Déplace le curseur pour changer le volume.';
+      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000' : `volume=${v.gain}dB`, out = await outPath(f, 'volume', extOf(f.name));
       return { ...FF(['-i', f.path, '-af', af, ...keepVideo(f), out]), out, expect: f.dur };
     }),
   },
@@ -328,7 +334,7 @@ const D = {
     build: (files, v) => Promise.all(files.map(async f => {
       const ext = v.fmt.toLowerCase(), q = ext == 'jpg' ? ['-q:v', '2'] : ext == 'webp' ? ['-quality', '90'] : [];
       const out = await outPath(f, 'converti', ext);
-      return { ...FF(['-i', f.path, ...flatten(f, ext), ...q, '-frames:v', '1', out]), out, expect: 0 };
+      return { ...FF(['-i', f.path, ...flatten(f, ext), ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
     })),
   },
   'image:Compresser': {
@@ -338,7 +344,7 @@ const D = {
     build: (files, v) => Promise.all(files.map(async f => {
       const ext = v.fmt.toLowerCase(), q = ext == 'jpg' ? ['-q:v', String(Math.round(2 + (95 - v.q) / 65 * 29))] : ['-quality', String(v.q)];
       const out = await outPath(f, 'compressé', ext);
-      return { ...FF(['-i', f.path, ...flatten(f, ext), ...q, '-frames:v', '1', out]), out, expect: 0 };
+      return { ...FF(['-i', f.path, ...flatten(f, ext), ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
     })),
   },
   'image:Redimensionner': {
@@ -360,12 +366,22 @@ const D = {
       return Promise.all(files.map(async f => {
         const ext = ['heic', 'avif'].includes(extOf(f.name)) ? 'jpg' : extOf(f.name);
         const out = await outPath(f, v.mode == 'Largeur' ? `${w}px` : v.pct.replace(' ', ''), ext);
-        return { ...FF(['-i', f.path, '-vf', sc, '-frames:v', '1', out]), out, expect: 0 };
+        return { ...FF(['-i', f.path, '-vf', sc, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
       }));
     },
   },
   'image:Détourage': SOON("Le détourage par IA (rembg) arrive bientôt. Son modèle (≈ 170 Mo) sera téléchargé au premier usage."),
-  'image:Upscale IA': UPSCALE,
+  'image:Upscale IA': {
+    accept: ['image'], multi: true, desc: 'Agrandit une image 4 fois en recréant les détails, grâce à une IA qui tourne sur ton PC (avec la carte graphique). Le moteur (≈ 45 Mo) est téléchargé au premier usage.',
+    check: c => (x => x ? `« ${x.name} » : formats acceptés JPG, PNG et WEBP.` : '')(c.files.find(f => !['jpg', 'jpeg', 'png', 'webp'].includes(extOf(f.name)))),
+    note: c => c.f?.w ? `${c.f.w}×${c.f.h} → ${c.f.w * 4}×${c.f.h * 4}${c.files.length > 1 ? ' (pour la première image)' : ''}. Compte quelques secondes à une minute par image.` : '',
+    fields: [{ k: 'm', label: 'Type d\'image', type: 'seg', opts: [['realesrgan-x4plus', 'Photo'], ['realesrgan-x4plus-anime', 'Dessin, anime']], def: 'realesrgan-x4plus' }],
+    build: async (files, v) => {
+      const jobs = [];
+      for (const f of files) { const out = await outPath(f, '×4', 'png'); jobs.push({ prog: 'realesrgan-ncnn-vulkan', args: ['-i', f.path, '-o', out, '-n', v.m, '-f', 'png'], out, expect: 0 }) }
+      return jobs;
+    },
+  },
 
   'arch:Extraire': {
     accept: ['archive'], desc: 'Décompresse une archive à côté d\'elle.', fields: [],
@@ -395,7 +411,7 @@ const D = {
   // Le lien est analysé d'abord (lien.info) : les options proposées dépendent de ce qu'il contient.
   'dl:Télécharger': {
     url: true, desc: 'Colle un lien de vidéo ou de photo. Octool regarde d\'abord ce qu\'il contient, puis te propose les bons choix. Tout arrive dans ton dossier Téléchargements.',
-    check: c => c.info.kind == 'photos' && engines['gallery-dl'] === false ? 'gallery-dl n\'est pas installé : impossible de récupérer les photos.' : '',
+    check: c => c.info.kind == 'photos' && c.v.ph != 'a' && engines['gallery-dl'] === false ? 'gallery-dl n\'est pas installé : impossible de récupérer les photos.' : '',
     note: c => dlNote(c),
     fields: [
       { k: 'ph', label: 'Récupérer', type: 'cards', def: 'img', show: (v, c) => c.info?.kind == 'photos', opts: [['img', 'Les photos', 'Toutes les images du diaporama'], ['img+a', 'Photos + musique', 'Les images et le son en MP3'], ['a', 'La musique seule', 'Le son du diaporama en MP3']] },
@@ -408,8 +424,54 @@ const D = {
     build: async (v, info) => dlJobs(v, info),
   },
 };
-for (const t of ['OCR', 'Signer', 'Filigrane'])
-  D['pdf:' + t] = SOON('Cet outil PDF arrive dans une prochaine version.');
+D['pdf:OCR'] = SOON('La reconnaissance de texte (OCR) arrive dans une prochaine version.');
+const PDF_IMG = ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'tif', 'tiff'];
+const WM_JS = `var a = scriptArgs, doc = Document.openDocument(a[0]), n = doc.countPages();
+for (var i = 0; i < n; i++) {
+  var page = doc.loadPage(i), b = page.getBounds(), w = b[2] - b[0], h = b[3] - b[1];
+  var size = Math.min(72, Math.max(14, w * 1.5 / Math.max(4, a[2].length)));
+  var an = page.createAnnotation("FreeText");
+  an.setRect([b[0] + w * 0.04, b[1] + h / 2 - size, b[2] - w * 0.04, b[1] + h / 2 + size]);
+  an.setContents(a[2]); an.setDefaultAppearance("Helv", size, [0.5, 0.5, 0.5]);
+  an.setQuadding(1); an.setBorderWidth(0); an.setOpacity(parseFloat(a[3])); an.update();
+}
+doc.bake(); doc.save(a[1], "garbage,compress");`;
+const SIGN_JS = `var a = scriptArgs, doc = Document.openDocument(a[0]), n = doc.countPages();
+var page = doc.loadPage(a[3] == "last" ? n - 1 : 0), b = page.getBounds(), img = new Image(a[2]);
+var W = (b[2] - b[0]) * parseFloat(a[5]), H = W * img.getHeight() / img.getWidth(), m = (b[2] - b[0]) * 0.06;
+var x0 = a[4] == "left" ? b[0] + m : b[2] - m - W, y1 = b[3] - m;
+var an = page.createAnnotation("Stamp");
+an.setRect([x0, y1 - H, x0 + W, y1]); an.setStampImage(img); an.update();
+doc.bake(); doc.save(a[1], "garbage,compress");`;
+const muScript = async (name, js) => invoke('write_temp', { name, content: js });
+Object.assign(D, {
+  'pdf:Filigrane': {
+    accept: ['pdf'], multi: true, desc: 'Écrit un texte en travers de chaque page (par exemple « CONFIDENTIEL » ou « COPIE »).',
+    check: c => pdfGuard(c), note: c => c.f?.pages ? `Sur les ${c.f.pages} pages.` : '',
+    fields: [{ k: 'txt', label: 'Texte', type: 'text', def: 'CONFIDENTIEL' },
+    { k: 'op', label: 'Visibilité', type: 'seg', opts: [['0.2', 'Discret'], ['0.4', 'Normal'], ['0.7', 'Marqué']], def: '0.4' }],
+    build: async (files, v) => {
+      const t = String(v.txt).trim();
+      if (!t) throw 'Écris le texte du filigrane.';
+      const js = await muScript('octool-filigrane.js', WM_JS), jobs = [];
+      for (const f of files) { const out = await outPath(f, 'filigrane', 'pdf'); jobs.push(MU(['run', js, f.path, out, t, v.op], out)) }
+      return jobs;
+    },
+  },
+  'pdf:Signer': {
+    accept: ['pdf'], desc: 'Pose l\'image de ta signature (photo ou scan, PNG transparent idéalement) sur une page. Ce n\'est pas une signature électronique certifiée.',
+    check: c => pdfGuard(c),
+    fields: [{ k: 'img', label: 'Image de la signature', type: 'file', exts: ['png', 'jpg', 'jpeg'], def: '' },
+    { k: 'pg', label: 'Page', type: 'seg', opts: [['last', 'Dernière page'], ['first', 'Première page']], def: 'last' },
+    { k: 'pos', label: 'Position', type: 'seg', opts: [['right', 'En bas à droite'], ['left', 'En bas à gauche']], def: 'right' },
+    { k: 'sz', label: 'Taille', type: 'seg', opts: [['0.2', 'Petite'], ['0.3', 'Moyenne'], ['0.4', 'Grande']], def: '0.3' }],
+    build: one(async (f, v) => {
+      if (!v.img) throw 'Choisis l\'image de ta signature.';
+      const out = await outPath(f, 'signé', 'pdf');
+      return MU(['run', await muScript('octool-signer.js', SIGN_JS), f.path, out, v.img, v.pg, v.pos, v.sz], out);
+    }),
+  },
+});
 /* ---------- PDF (mutool) ---------- */
 const MU = (args, out) => ({ prog: 'mutool', args, out, expect: 0 });
 const pdfGuard = c => c.files.find(f => f.broken) ? `« ${c.files.find(f => f.broken).name} » est illisible.` : c.files.find(f => f.locked) ? `« ${c.files.find(f => f.locked).name} » est protégé par un mot de passe : ouvre-le d'abord avec « Protéger » → Retirer.` : '';
@@ -469,7 +531,7 @@ Object.assign(D, {
     accept: ['pdf'], desc: 'Ajoute un mot de passe à un PDF, ou retire celui d\'un PDF protégé (si tu le connais).',
     check: c => c.f?.broken ? `« ${c.f.name} » est illisible.` : '',
     note: c => c.f ? (c.f.locked ? 'Ce PDF est protégé : Octool va en créer une copie sans mot de passe.' : 'Le mot de passe sera demandé à chaque ouverture du PDF.') : '',
-    fields: [{ k: 'pw', label: c => c.f?.locked ? 'Mot de passe actuel' : 'Nouveau mot de passe', type: 'text', def: '', hint: 'Au moins 4 caractères. Note-le bien : sans lui, le PDF ne s\'ouvre plus.' }],
+    fields: [{ k: 'pw', label: c => c.f?.locked ? 'Mot de passe actuel' : 'Nouveau mot de passe', type: 'password', def: '', hint: 'Au moins 4 caractères. Note-le bien : sans lui, le PDF ne s\'ouvre plus.' }],
     build: one(async (f, v) => {
       if (String(v.pw).length < 4) throw 'Choisis un mot de passe d\'au moins 4 caractères.';
       const out = await outPath(f, f.locked ? 'sans mot de passe' : 'protégé', 'pdf');
@@ -477,26 +539,82 @@ Object.assign(D, {
     }),
   },
   'pdf:PDF ↔ images': {
-    accept: ['pdf', 'image'], multi: true, desc: 'Transforme chaque page d\'un PDF en image, ou rassemble des images dans un PDF.',
-    check: c => c.files.some(f => f.kind == 'pdf') && c.files.some(f => f.kind != 'pdf') ? 'Mets soit un PDF, soit des images, pas les deux.' : c.files.some(f => f.kind == 'pdf') ? pdfGuard(c) || (c.files.length > 1 ? 'Un seul PDF à la fois.' : '') : '',
+    accept: ['pdf', 'image'], multi: true, desc: 'Transforme chaque page d\'un PDF en images PNG, ou rassemble des images dans un PDF.',
+    check: c => c.files.some(f => f.kind == 'pdf') && c.files.some(f => f.kind != 'pdf') ? 'Mets soit un PDF, soit des images, pas les deux.' : c.files.some(f => f.kind == 'pdf') ? pdfGuard(c) || (c.files.length > 1 ? 'Un seul PDF à la fois.' : '')
+      : (x => x ? `« ${x.name} » : format non pris en charge ici. Convertis-le d'abord en JPG ou PNG avec l'outil Images.` : '')(c.files.find(f => !PDF_IMG.includes(extOf(f.name)))),
     note: c => !c.files.length ? '' : c.f.kind == 'pdf' ? `${c.f.pages || '?'} page${c.f.pages > 1 ? 's' : ''} → ${c.f.pages || '?'} image${c.f.pages > 1 ? 's' : ''}, dans un nouveau dossier.` : `${c.files.length} image${c.files.length > 1 ? 's' : ''} → 1 PDF, une image par page, dans l'ordre de la liste.`,
-    fields: [{ k: 'fmt', label: 'Format des images', type: 'seg', opts: [['png', 'PNG (net)'], ['jpg', 'JPG (léger)']], def: 'png', show: (v, c) => c.f?.kind == 'pdf' },
-    { k: 'dpi', label: 'Résolution', type: 'seg', opts: [['96', 'Écran'], ['150', 'Standard'], ['300', 'Impression']], def: '150', show: (v, c) => c.f?.kind == 'pdf' }],
+    fields: [{ k: 'dpi', label: 'Résolution', type: 'seg', opts: [['96', 'Écran'], ['150', 'Standard'], ['300', 'Impression']], def: '150', show: (v, c) => c.f?.kind == 'pdf' }],
     build: async (files, v) => {
       const f = files[0];
       if (f.kind != 'pdf') {
         const out = await invoke('unique_path', { path: `${dirOf(f.path)}\\${files.length == 1 ? stemOf(f.name) : 'images'}.pdf` });
-        return [MU(['convert', '-o', out, ...files.map(x => x.path)], out)];
+        if (files.length == 1) return [MU(['convert', '-o', out, f.path], out)];
+        // une page par image, puis on assemble
+        const tmp = dirOf(await invoke('write_temp', { name: 'octool-pdf.txt', content: '' })), stamp = Date.now();
+        const parts = files.map((x, i) => `${tmp}\\octool-${stamp}-${i}.pdf`);
+        return [...files.map((x, i) => MU(['convert', '-o', parts[i], x.path], out)), MU(['merge', '-o', out, ...parts], out)];
       }
       const dir = await invoke('unique_path', { path: `${dirOf(f.path)}\\${stemOf(f.name)} (images)` });
       await invoke('make_dir', { path: dir });
-      return [MU(['draw', '-q', '-r', v.dpi, '-o', `${dir}\\page %d.${v.fmt}`, f.path], dir)];
+      return [MU(['draw', '-q', '-r', v.dpi, '-o', `${dir.replace(/%/g, '%%')}\\page %03d.png`, f.path], dir)];
     },
   },
 });
 
-for (const t of ['Vers téléphone', 'Vers PC', 'QR code'])
-  D['send:' + t] = SOON("L'envoi sans fil (compatible LocalSend) arrive bientôt.");
+
+/* ---------- Envoyer : petit serveur sur le Wi-Fi local, ouvert par QR code ---------- */
+const RECV = () => `${DLDIR}\\Octool reçus`;
+let sendOn = null; // adresse du partage en cours
+async function showQr(text, extra) {
+  const svg = await invoke('qr_svg', { text });
+  $('#tout').innerHTML = `<div class="qr" role="img" aria-label="QR code de ${esc(text)}">${svg}</div><p class="mono qurl">${esc(text)}</p>${extra}`;
+}
+async function startShare(files) {
+  const url = await invoke('send_start', { files: files.map(f => f.path), recv: RECV() });
+  sendOn = url;
+  await showQr(url, `<p>Scanne ce code avec l'appareil photo du téléphone, connecté au <b>même Wi-Fi</b>. ${files.length ? `Il pourra récupérer ${files.length > 1 ? `les ${files.length} fichiers` : 'le fichier'}, et aussi` : 'Il pourra'} envoyer des fichiers vers ce PC : ils arriveront dans <b>${esc(RECV())}</b>.</p>
+    <p class="note">Si Windows demande d'autoriser Octool, accepte pour les réseaux privés. Le partage s'arrête seul après 15 minutes sans activité.</p>
+    <ul id="recvl" aria-live="polite"></ul><div class="sact"><button class="seg" id="qcopy">Copier le lien</button><button class="cta" id="qstop"><span class="bite">Arrêter le partage</span></button></div>`);
+  $('#tgo').hidden = true;
+  $('#qcopy').onclick = () => navigator.clipboard.writeText(url).then(() => toast('Lien copié'), () => toast('Copie impossible : recopie le lien à la main.'));
+  $('#qstop').onclick = () => stopShare();
+  $('#qstop').focus(); say('Partage actif.');
+}
+async function stopShare(msg = 'Partage arrêté.') {
+  await invoke('send_stop'); sendOn = null;
+  if (ts.def?.serve) { $('#tout').textContent = msg; $('#tgo').hidden = false; $('#tgo').focus() }
+  say(msg);
+}
+T.event.listen('send-recv', e => {
+  const [path, n] = e.payload;
+  toast(`<b>Reçu</b>${esc(nameOf(path))}`);
+  $('#recvl')?.insertAdjacentHTML('beforeend', `<li>${esc(nameOf(path))} · ${size(n)}</li>`);
+  addRec({ n: nameOf(path), a: 'reçu du téléphone', s: size(n), out: path, sec: 'send', t: 'Vers PC' });
+});
+T.event.listen('send-stop', () => sendOn && stopShare('Partage arrêté après 15 minutes sans activité.'));
+Object.assign(D, {
+  'send:Vers téléphone': {
+    accept: null, multi: true, serve: true, fields: [],
+    desc: 'Partage des fichiers avec un téléphone sur le même Wi-Fi : il scanne un QR code et les récupère dans son navigateur. Aucune app à installer, rien ne passe par internet.',
+    note: c => `${c.files.length} fichier${c.files.length > 1 ? 's' : ''} · ${size(c.files.reduce((s, f) => s + f.bytes, 0))} à partager.`,
+    go: () => startShare(ts.files),
+  },
+  'send:Vers PC': {
+    nofile: true, serve: true, fields: [],
+    desc: 'Le téléphone envoie des photos ou des fichiers vers ce PC depuis son navigateur, sur le même Wi-Fi. Aucune app à installer.',
+    note: () => `Les fichiers reçus arriveront dans ${RECV()}.`,
+    go: () => startShare([]),
+  },
+  'send:QR code': {
+    nofile: true, desc: 'Transforme un texte ou un lien en QR code, sans internet.',
+    fields: [{ k: 'txt', label: 'Texte ou lien', type: 'text', def: '', ph: 'https://…' }],
+    go: async () => {
+      const t = String(ts.v.txt || '').trim();
+      if (!t) throw 'Écris d\'abord un texte ou un lien.';
+      await showQr(t, '<p>Fais une capture d\'écran pour le garder.</p>');
+    },
+  },
+});
 
 /* ---------- Téléchargement : analyse du lien ---------- */
 const VFMT = ['MP4', 'MKV', 'WEBM'];
@@ -549,10 +667,10 @@ function dlJobs(v, i) {
   const where = BY_AUTHOR.includes(i.site) && !list ? ['-o', '%(uploader)s - %(title).80B.%(ext)s'] : list ? ['--yes-playlist', '-o', '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s'] : [];
   const fmt = v.fmt.toLowerCase();
   if (!VFMT.includes(v.fmt)) {
-    const pick = { m4a: ['-f', 'ba[ext=m4a]/ba'], opus: ['-f', 'ba[acodec=opus]/ba'] }[fmt] || [];
+    const pick = { m4a: ['-f', 'ba[ext=m4a]/ba/b'], opus: ['-f', 'ba[acodec=opus]/ba/b'] }[fmt] || [];
     return [ytdlp(url, [...where, ...pick, '-x', '--audio-format', fmt, ...(fmt == 'mp3' ? ['--audio-quality', (v.aq || 192) + 'K'] : [])], list)];
   }
-  const sort = [v.vq ? `res:${v.vq}` : '', fmt == 'mp4' ? 'vcodec:h264,ext:mp4:m4a' : fmt == 'webm' ? 'ext:webm:webm' : ''].filter(Boolean).join(',');
+  const sort = [v.vq ? `height:${v.vq}` : '', fmt == 'mp4' ? 'vcodec:h264,ext:mp4:m4a' : fmt == 'webm' ? 'ext:webm:webm' : ''].filter(Boolean).join(',');
   return [ytdlp(url, [...where, ...(sort ? ['-S', sort] : []), '--merge-output-format', fmt], list)];
 }
 const CLEAN_TITLE = ['--replace-in-metadata', 'title', '\\s*#\\S+', '', '--replace-in-metadata', 'title', '^\\s+|\\s+$', '', '--replace-in-metadata', 'title', '^\\d{6,}$', '', '--replace-in-metadata', 'title', '^$', 'vidéo'];
@@ -566,7 +684,8 @@ function urlError(e) {
   if (/Unsupported URL/.test(e)) return 'Ce site n\'est pas pris en charge.';
   if (/Private video|private/i.test(e)) return 'Cette vidéo est privée.';
   if (/unavailable|removed|deleted|not found|404/i.test(e)) return 'Cette vidéo n\'existe pas ou a été supprimée.';
-  if (/Sign in|log ?in|age|cookies/i.test(e)) return 'Ce contenu demande d\'être connecté au site (vidéo réservée, limite d\'âge…).';
+  if (/Unable to download|Failed to resolve|getaddrinfo|Network is unreachable|timed out|WinError 100/i.test(e)) return 'Impossible de joindre le site. Vérifie ta connexion internet.';
+  if (/Sign in|log ?in|age.restricted|confirm your age|cookies/i.test(e)) return 'Ce contenu demande d\'être connecté au site (vidéo réservée, limite d\'âge…).';
   if (/getaddrinfo|Unable to download webpage|timed out|connection/i.test(e)) return 'Impossible de joindre le site. Vérifie ta connexion internet.';
   if (/introuvable/.test(e)) return 'yt-dlp n\'est pas installé sur ce PC.';
   return 'Octool n\'a pas réussi à lire ce lien.\n' + e.split('\n').filter(l => /ERROR/.test(l)).slice(-1).join('');
@@ -619,7 +738,6 @@ function renderLink() {
     const inp = tin.querySelector('#lurl');
     inp.value = ts.info?.url || '';
     inp.addEventListener('input', () => { clearTimeout(urlTimer); urlTimer = setTimeout(() => analyzeUrl(inp.value), 600) });
-    inp.addEventListener('paste', () => { clearTimeout(urlTimer); setTimeout(() => analyzeUrl(inp.value), 0) });
     inp.addEventListener('keydown', e => { if (e.key == 'Enter') { clearTimeout(urlTimer); analyzeUrl(inp.value) } });
   }
   const i = ts.info, card = tin.querySelector('#lcard');
@@ -640,7 +758,8 @@ const optsOf = (fd, c) => (val(fd.opts, c) || []).map(o => fd.type == 'cards' ? 
 const visible = c => (ts.def.fields || []).filter(fd => !fd.show || fd.show(ts.v, c));
 function applyDefaults(force) {
   const f = ts.files[0];
-  for (const fd of ts.def.fields || []) if (fd.def !== undefined && (force || typeof fd.def == 'function' || ts.v[fd.k] === undefined)) ts.v[fd.k] = typeof fd.def == 'function' ? fd.def(f) : fd.def;
+  const newFirst = ts.defFor !== f?.path; ts.defFor = f?.path;
+  for (const fd of ts.def.fields || []) if (fd.def !== undefined && (force || (typeof fd.def == 'function' && newFirst) || ts.v[fd.k] === undefined)) ts.v[fd.k] = typeof fd.def == 'function' ? fd.def(f) : fd.def;
 }
 // si un choix n'existe plus (autre fichier, autre lien), on prend le défaut s'il est possible, sinon le premier possible
 function fixChoices(c) {
@@ -705,11 +824,13 @@ function renderTool() {
     tin.innerHTML = `<div class="soon"><b>Bientôt disponible</b>${esc(d.soon)}</div>`; tf.innerHTML = '';
     $('#tgo').hidden = true; $('#tout').textContent = 'Cet outil n\'est pas encore prêt.'; $('#terr').textContent = ''; return;
   }
+  if (sendOn && !d.serve) stopShare();
   const c = ctx();
   fixChoices(c);
   $('#tgo').hidden = busy;
   // entrée : lien analysé, ou fichiers avec ce qu'Octool y a trouvé
   if (d.url) renderLink();
+  else if (d.nofile) tin.innerHTML = '';
   else {
     const acc = d.accept ? d.accept.map(k => EXT[k].join(', .')).join(', .') : 'tous les fichiers';
     tin.innerHTML = ts.files.map((f, j) => `<div class="fbox">${f.thumb ? `<img class="fth" src="${esc(f.thumb)}" alt="">` : `<span class="fth ic">${ICON[f.kind] || ICON.other}</span>`}<div><b>${esc(f.name)}</b><small>${esc(describe(f))}</small></div><button class="link" data-rm="${j}" aria-label="Retirer ${esc(f.name)}">Retirer</button></div>`).join('') +
@@ -717,7 +838,7 @@ function renderTool() {
   }
   renderPlayer();
   // blocage (ex. vidéo sans son) ou simple info : affichés avant les réglages
-  const ready = d.url ? c.info?.state == 'ok' : ts.files.length > 0;
+  const ready = d.url ? c.info?.state == 'ok' : d.nofile || ts.files.length > 0;
   const block = ready && d.check ? d.check(c).trim() : '', note = ready && !block && d.note ? d.note(c) : '';
   const head = block ? `<p class="note warn">${esc(block)}</p>` : note ? `<p class="note">${esc(note)}</p>` : '';
   const fields = block || (d.url && !ready) ? [] : visible(c);
@@ -727,11 +848,12 @@ function renderTool() {
       : fd.type == 'cards' ? `<div class="cards">${optsOf(fd, c).map(o => `<button class="card2" data-k="${fd.k}" data-v="${esc(o.v)}" aria-pressed="${v == o.v}"${o.off ? ' disabled' : ''}><b>${esc(o.n)}</b><small>${esc(o.s)}</small></button>`).join('')}</div>`
         : fd.type == 'range' ? `<div><input type="range" data-k="${fd.k}" min="${fd.min}" max="${fd.max}" step="1" value="${v}" aria-label="${esc(fd.label)}"> <output>${v > 0 ? '+' : ''}${v}</output></div>`
           : fd.type == 'file' ? `<div class="fbox"><div><b>${v ? esc(nameOf(v)) : 'Aucun fichier'}</b><small>.${fd.exts.join(', .')}</small></div><button class="link" data-file="${fd.k}">Choisir</button></div>`
-            : `<input type="text" data-k="${fd.k}" value="${esc(v)}" placeholder="${esc(fd.ph || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(val(fd.label, c))}">${hint ? `<small style="color:var(--ink2)">${esc(hint)}</small>` : ''}`;
+            : `<input type="${fd.type == 'password' ? 'password' : 'text'}" data-k="${fd.k}" value="${esc(v)}" placeholder="${esc(fd.ph || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(val(fd.label, c))}">${hint ? `<small style="color:var(--ink2)">${esc(hint)}</small>` : ''}`;
     return `<div class="fld"><span>${esc(val(fd.label, c))}</span>${body}${fd.type != 'text' && hint ? `<small style="color:var(--ink2)">${esc(hint)}</small>` : ''}</div>`;
   }).join('');
+  if (sendOn && d.serve) { $('#tgo').hidden = true; return }
   const f = ts.files[0];
-  $('#tout').textContent = d.url ? `Dans ${DLDIR || 'Téléchargements'}.` : f ? `À côté du fichier d'origine, dans ${dirOf(f.path)}.` : 'Choisis d\'abord un fichier.';
+  $('#tout').textContent = d.go ? (d.nofile || f ? 'Le QR code apparaîtra ici.' : 'Choisis d\'abord un fichier.') : d.url ? `Dans ${DLDIR || 'Téléchargements'}.` : f ? `À côté du fichier d'origine, dans ${dirOf(f.path)}.` : 'Choisis d\'abord un fichier.';
   $('#tgo').disabled = busy || !ready || !!block;
 }
 tv.addEventListener('click', async e => {
@@ -762,7 +884,7 @@ async function pickFiles() {
 }
 async function addInputs(paths) {
   const d = ts.def;
-  if (d.url || d.soon) return;
+  if (d.url || d.soon || d.nofile) return;
   const ok = paths.filter(p => !d.accept || d.accept.includes(kindOf(p)));
   if (!ok.length) { $('#terr').textContent = `${ts.tool} n'accepte pas ce type de fichier.`; return }
   tin.insertAdjacentHTML('beforeend', '<p class="note">Analyse du fichier…</p>');
@@ -798,29 +920,36 @@ T.event.listen('job-line', e => {
 
 $('#tgo').onclick = async () => {
   if (st.busy) return toast('Une tâche est déjà en cours.');
+  if (ts.def.go) { $('#terr').textContent = ''; try { await ts.def.go() } catch (e) { $('#terr').textContent = String(e) } return }
   $('#terr').textContent = ''; $('#treveal').hidden = true;
   let jobs;
   try { jobs = ts.def.url ? await ts.def.build(ts.v, ts.info) : await ts.def.build(ts.files, ts.v) }
   catch (err) { $('#terr').textContent = String(err); return }
   const miss = [...new Set(jobs.map(j => j.prog))].filter(p => engines[p] === false);
+  const lazy = ENGINES.filter(e => e.lazy && miss.includes(e.ids[0]));
+  if (lazy.length) { lazy.forEach(e => wantLazy.add(e.ids[0])); return openSetup() }
   if (miss.length) { $('#terr').textContent = `${miss.map(p => ENG[p] || p).join(', ')} n'est pas installé sur ce PC.`; return }
 
-  const label = ts.tool, src = ts.files[0], first = ts.def.url ? (ts.info.title || ts.info.url) : src.name;
+  const label = ts.tool, def = ts.def, secId = S[ts.sec].id, src = ts.files[0], first = ts.def.url ? (ts.info.title || ts.info.url) : src.name;
   st.busy = true; setMood('focus'); q.classList.remove('empty'); stampEl.classList.remove('go');
   $('#qn').textContent = jobs.length > 1 && !ts.def.url ? `${jobs.length} fichiers` : first; $('#qa').textContent = label; $('#qe').textContent = '';
-  $('#tprog').hidden = false; $('#tgo').hidden = true; setProg(jobs.some(j => j.expect) ? 0 : -1);
+  $('#tprog').hidden = false; $('#tgo').hidden = true; setProg(jobs.some(j => j.expect > 0) ? 0 : -1);
   say(`${label} lancé.`);
   let err = null, last = null;
   for (let n = 0; n < jobs.length && !err; n++) {
     const j = ts.job = { ...jobs[n], id: crypto.randomUUID(), n, total: jobs.length };
-    if (!j.expect) setProg(jobs.length > 1 ? n / jobs.length : -1);
+    if (!(j.expect > 0)) setProg(jobs.length > 1 ? n / jobs.length : -1);
     try { await invoke('run_job', { id: j.id, prog: j.prog, args: j.args }); last = j }
-    catch (x) { err = String(x) }
+    catch (x) {
+      err = String(x);
+      // pas de fichier cassé laissé à côté de l'original
+      if (['ffmpeg', 'mutool', 'realesrgan-ncnn-vulkan'].includes(j.prog) && j.out && /\.[a-z0-9]{2,4}$/i.test(j.out)) invoke('remove_file', { path: j.out });
+    }
   }
   ts.job = null; st.busy = false; $('#tprog').hidden = true;
   if (err) {
     setMood('curious'); q.classList.add('empty'); $('#tgo').hidden = false;
-    $('#terr').textContent = err == 'Annulé.' ? 'Tâche annulée.' : explain(err);
+    if (ts.def == def) $('#terr').textContent = err == 'Annulé.' ? 'Tâche annulée.' : explain(err);
     toast(err == 'Annulé.' ? 'Tâche annulée' : '<b style="color:#F09595">Échec</b> ' + esc(label));
     return renderTool();
   }
@@ -832,7 +961,7 @@ $('#tgo').onclick = async () => {
   $('#tgo').hidden = false; $('#treveal').hidden = !out;
   if (out && ['video', 'image'].includes(kindOf(out))) fileInfo(out).then(o => { if (o.thumb && ts.last == out) $('#tout').insertAdjacentHTML('afterbegin', `<img class="rth" src="${esc(o.thumb)}" alt="Aperçu du résultat">`) });
   toast(`<b>✓ Terminé</b>${esc(out ? nameOf(out) : first)}`); say(`Terminé : ${label}.`);
-  addRec({ n: out ? nameOf(out) : first, a: label.toLowerCase(), s: sz, out, sec: S[ts.sec].id, t: label });
+  addRec({ n: out ? nameOf(out) : first, a: label.toLowerCase(), s: sz, out, sec: secId, t: label });
   setTimeout(() => { if (!st.busy) { setMood('curious'); q.classList.add('empty'); stampEl.classList.remove('go') } }, 3000);
 };
 $('#tcancel').onclick = () => ts.job && invoke('cancel_job', { id: ts.job.id });
@@ -843,6 +972,7 @@ function explain(e) {
   if (/matches no streams/.test(e)) return 'Ce fichier n\'a pas la piste demandée.';
   if (/codec not currently supported in container|Could not write header/.test(e)) return 'Ce format n\'accepte pas ces pistes telles quelles. Essaie la méthode « Compatible ».';
   if (/Non-monotonous|Invalid data found/.test(e)) return 'Fichier illisible ou abîmé.';
+  if (/cannot authenticate password/i.test(e)) return 'Mot de passe incorrect.';
   if (/passphrase|encrypted|password/i.test(e)) return 'Cette archive est protégée par un mot de passe.';
   return 'Le moteur a renvoyé une erreur :\n' + e.split('\n').slice(-3).join('\n');
 }
@@ -887,7 +1017,7 @@ $('#rec').addEventListener('keydown', e => {
 });
 
 /* ---------- Corbeille : restaurer, oublier, ou supprimer vraiment le fichier créé ---------- */
-const binItems = JSON.parse(localStorage.getItem('octool.bin') || '[]');
+const binItems = (() => { try { const v = JSON.parse(localStorage.getItem('octool.bin') || '[]'); return Array.isArray(v) ? v.filter(r => r && typeof r.n == 'string') : [] } catch { return [] } })();
 const saveBin = () => { binItems.length = Math.min(binItems.length, 50); localStorage.setItem('octool.bin', JSON.stringify(binItems)) };
 const binBtn = window.ctBin ? window.ctBin() : null;
 const binP = document.createElement('div');
@@ -967,13 +1097,15 @@ const ENGINES = [
   { ids: ['ffmpeg', 'ffprobe'], name: 'FFmpeg', what: 'vidéo, son et images', mb: 114, zip: true, url: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' },
   { ids: ['yt-dlp'], name: 'yt-dlp', what: 'téléchargement de vidéos', mb: 23, url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' },
   { ids: ['mutool'], name: 'MuPDF', what: 'documents PDF', mb: 90, zip: true, inner: '*/', strip: 1, url: 'https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip' },
+  { ids: ['realesrgan-ncnn-vulkan'], name: 'Agrandissement IA', what: 'agrandir les images', mb: 44, zip: true, strip: 0, lazy: true, files: ['realesrgan-ncnn-vulkan.exe', 'vcomp140.dll', 'models/realesrgan-x4plus.*', 'models/realesrgan-x4plus-anime.*'], url: 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip' },
   { ids: ['gallery-dl'], name: 'gallery-dl', what: 'photos et galeries', mb: 22, url: 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe' },
 ];
 const setupEl = document.createElement('div');
 setupEl.id = 'setup'; setupEl.hidden = true; setupEl.setAttribute('role', 'dialog'); setupEl.setAttribute('aria-modal', 'true'); setupEl.setAttribute('aria-labelledby', 'suh');
 document.body.appendChild(setupEl);
 let setupBusy = false, setupJob = null;
-const missingEngines = () => ENGINES.filter(e => e.ids.some(id => engines[id] === false));
+let wantLazy = new Set(); // moteurs « à la demande » réclamés par un outil
+const missingEngines = () => ENGINES.filter(e => (!e.lazy || wantLazy.has(e.ids[0])) && e.ids.some(id => engines[id] === false));
 function renderSetup(state = {}) {
   const miss = missingEngines(), total = miss.reduce((a, e) => a + e.mb, 0);
   setupEl.innerHTML = `<div class="sbox"><h2 id="suh">Préparer Octool</h2>
@@ -1000,9 +1132,10 @@ async function runSetup() {
       finally { clearInterval(poll) }
       if (!setupBusy) throw 'Annulé.';
       if (e.zip) {
-        await invoke('run_job', { id: crypto.randomUUID(), prog: 'tar', args: ['-xf', part, '--strip-components', String(e.strip ?? 2), '-C', dir, ...e.ids.map(id => `${e.inner ?? '*/bin/'}${id}.exe`)] });
+        await invoke('run_job', { id: crypto.randomUUID(), prog: 'tar', args: ['-xf', part, '--strip-components', String(e.strip ?? 2), '-C', dir, ...(e.files || e.ids.map(id => `${e.inner ?? '*/bin/'}${id}.exe`))] });
         await invoke('remove_file', { path: part });
-      } else await invoke('capture', { prog: 'cmd', args: ['/c', 'move', '/y', part, dest] });
+      } else await invoke('move_file', { from: part, to: dest });
+      e.ids.forEach(id => engines[id] = true);
       state[e.name] = { done: true }; renderSetup(state);
     }
     setupBusy = false;

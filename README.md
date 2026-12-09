@@ -32,11 +32,11 @@ Au centre, une pieuvre d'encre. Chaque tentacule mène à une section : **Vidéo
 | 🔍 **Il analyse d'abord** | Dépose un fichier ou colle un lien : Octool regarde ce qu'il contient et ne propose que les options qui ont du sens. |
 | 🎬 **Vidéo** | Compresser, couper, convertir, fusionner, éditer, sous-titres, créer un GIF, passer en 60 images par seconde… |
 | 🎧 **Audio** | Convertir, extraire, alléger. |
-| 🖼️ **Images** | Convertir et compresser. |
+| 🖼️ **Images** | Convertir, compresser, redimensionner, agrandir ×4 par IA. |
 | 📦 **Archives** | Compresser et extraire. |
 | ⬇️ **Téléchargement** | Colle un lien, choisis le format (vidéo ou audio) et la qualité, avec la taille estimée. |
-| 📤 **Envoyer** | *Bientôt :* envoyer des fichiers entre ton PC et ton téléphone en Wi-Fi local, ou via un QR code. |
-| 📄 **PDF** | Fusionner, découper, compresser, protéger par mot de passe, convertir en images (et l'inverse). |
+| 📤 **Envoyer** | Échange des fichiers entre ton PC et ton téléphone sur le même Wi-Fi : le téléphone scanne un QR code, sans app à installer. Crée aussi des QR codes. |
+| 📄 **PDF** | Fusionner, découper, compresser, protéger par mot de passe, filigrane, poser sa signature, convertir en images (et l'inverse). |
 | 🗑️ **Récents et corbeille** | Retrouve tes travaux, restaure-les, ou envoie les fichiers créés à la Corbeille de Windows. Tes fichiers d'origine ne sont jamais touchés. |
 | ⌨️ **Clavier complet** | Flèches, Entrée, Échap et `Ctrl K` pour chercher un outil : aucune souris nécessaire. |
 
@@ -84,8 +84,8 @@ Jamais. Octool crée un nouveau fichier à côté de l'original. Tu peux le renv
 **Et Mac ou Linux ?**
 Pour l'instant, Octool ne vise que Windows.
 
-**Et la section Envoyer ?**
-Elle arrive bientôt, tout comme l'OCR, la signature et le filigrane pour les PDF.
+**Qu'est-ce qui arrive ensuite ?**
+La reconnaissance de texte (OCR) dans les PDF, le détourage d'images et l'enregistrement audio.
 
 ## 🤝 Contribuer
 

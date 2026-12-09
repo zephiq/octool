@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod send;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -48,13 +50,21 @@ fn pump(r: impl Read, mut f: impl FnMut(String)) {
 }
 
 #[tauri::command]
-fn engines() -> HashMap<String, bool> {
+async fn engines() -> HashMap<String, bool> {
+    tauri::async_runtime::spawn_blocking(engines_now).await.unwrap_or_default()
+}
+
+fn engines_now() -> HashMap<String, bool> {
     [("ffmpeg", "-version"), ("ffprobe", "-version"), ("yt-dlp", "--version"), ("gallery-dl", "--version"), ("mutool", "-v"), ("tar", "--version")]
         .iter()
         .map(|(e, a)| {
             let ok = cmd(e).arg(a).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
             (e.to_string(), ok)
         })
+        .chain(std::iter::once((
+            "realesrgan-ncnn-vulkan".to_string(),
+            ENG_DIR.get().is_some_and(|d| d.join("realesrgan-ncnn-vulkan.exe").exists()),
+        )))
         .collect()
 }
 
@@ -71,9 +81,20 @@ async fn probe(path: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+const ALLOWED: [&str; 8] = ["ffmpeg", "ffprobe", "yt-dlp", "gallery-dl", "mutool", "tar", "curl", "realesrgan-ncnn-vulkan"];
+fn allowed(prog: &str) -> Result<(), String> {
+    if ALLOWED.contains(&prog) { Ok(()) } else { Err(format!("{prog} : programme non autorisé")) }
+}
+
+#[tauri::command]
+fn move_file(from: String, to: String) -> Result<(), String> {
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())
+}
+
 /// Lance un moteur et renvoie toute sa sortie (analyse d'un lien, contenu d'une archive…).
 #[tauri::command]
 async fn capture(prog: String, args: Vec<String>) -> Result<String, String> {
+    allowed(&prog)?;
     tauri::async_runtime::spawn_blocking(move || {
         let o = cmd(&prog).args(&args).output().map_err(|e| format!("{prog} introuvable : {e}"))?;
         if o.status.success() {
@@ -159,6 +180,7 @@ fn run(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<()
 
 #[tauri::command]
 async fn run_job(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<(), String> {
+    allowed(&prog)?;
     tauri::async_runtime::spawn_blocking(move || run(app, id, prog, args)).await.map_err(|e| e.to_string())?
 }
 
@@ -171,6 +193,7 @@ fn cancel_job(jobs: State<Jobs>, id: String) {
 
 #[tauri::command]
 fn write_temp(name: String, content: String) -> Result<String, String> {
+    let name = std::path::Path::new(&name).file_name().ok_or("nom invalide")?.to_owned();
     let p = std::env::temp_dir().join(name);
     std::fs::write(&p, content).map_err(|e| e.to_string())?;
     Ok(p.to_string_lossy().into_owned())
@@ -216,7 +239,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, engines_dir, remove_file])
+        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, engines_dir, remove_file, move_file, send::send_start, send::send_stop, send::qr_svg])
         .run(tauri::generate_context!())
         .expect("Octool n'a pas pu démarrer");
 }
