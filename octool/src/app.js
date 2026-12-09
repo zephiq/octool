@@ -1061,7 +1061,7 @@ $('#tgo').onclick = async () => {
       err = String(x);
       if (j.trash) invoke('trash_files', { paths: [j.trash] }).catch(() => { });
       // pas de fichier cassé laissé à côté de l'original
-      if (['ffmpeg', 'mutool', 'realesrgan-ncnn-vulkan'].includes(j.prog) && j.out && /\.[a-z0-9]{2,4}$/i.test(j.out)) invoke('remove_file', { path: j.out });
+      if (['ffmpeg', 'mutool', 'realesrgan-ncnn-vulkan', 'video2x'].includes(j.prog) && j.out && /\.[a-z0-9]{2,4}$/i.test(j.out)) invoke('remove_file', { path: j.out });
     }
   }
   ts.job = null; st.busy = false; $('#tprog').hidden = true; $('#tcancel').textContent = 'Annuler';
