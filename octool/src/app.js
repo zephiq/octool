@@ -418,7 +418,6 @@ const D = {
   },
   'image:Ajuster': {
     accept: ['image'], multi: true, desc: 'Tourne, retourne en miroir et/ou change la taille d\'une ou plusieurs images, en une seule passe.',
-    check: c => c.v.rot == 'none' && c.v.mode == 'Inchangée' ? 'Choisis une rotation ou une nouvelle taille' : '',
     note: c => {
       const f = c.f; if (!f?.w) return '';
       const sw = c.v.rot == 'right' || c.v.rot == 'left', W = sw ? f.h : f.w, H = sw ? f.w : f.h; // 90° : largeur et hauteur s'inversent
