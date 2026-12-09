@@ -983,7 +983,7 @@ function renderTool() {
   else if (d.nofile) tin.innerHTML = '';
   else {
     const acc = d.accept ? d.accept.map(k => EXT[k].join(', .')).join(', .') : 'tous les fichiers';
-    tin.innerHTML = ts.files.map((f, j) => `<div class="fbox">${f.thumb ? `<img class="fth" src="${esc(f.thumb)}" alt="">` : `<span class="fth ic">${ICON[f.kind] || ICON.other}</span>`}<div><b>${esc(f.name)}</b><small>${esc(describe(f))}</small></div>${d.multi && ts.files.length > 1 ? `<span class="mv"><button class="link" data-up="${j}" aria-label="Monter ${esc(f.name)}"${j ? '' : ' disabled'}>Monter</button><button class="link" data-down="${j}" aria-label="Descendre ${esc(f.name)}"${j < ts.files.length - 1 ? '' : ' disabled'}>Descendre</button></span>` : ''}<button class="link" data-rm="${j}" aria-label="Retirer ${esc(f.name)}">Retirer</button></div>`).join('') +
+    tin.innerHTML = ts.files.map((f, j) => `<div class="fbox">${f.thumb ? `<img class="fth" src="${esc(f.thumb)}" alt="">` : `<span class="fth ic">${ICON[f.kind] || ICON.other}</span>`}<div><b>${esc(f.name)}</b><small>${esc(describe(f))}</small></div>${d.multi && ts.files.length > 1 ? `<span class="mv"><button class="link" data-up="${j}" aria-label="Monter ${esc(f.name)}"${j ? '' : ' disabled'}>Monter</button><button class="link" data-down="${j}" aria-label="Descendre ${esc(f.name)}"${j < ts.files.length - 1 ? '' : ' disabled'}>Descendre</button></span>` : ''}${VIEW.includes(f.kind) ? `<button class="link" data-view="${j}" aria-label="Aperçu de ${esc(f.name)}">Aperçu</button>` : ''}<button class="link" data-rm="${j}" aria-label="Retirer ${esc(f.name)}">Retirer</button></div>`).join('') +
       (d.dirs ? '<button class="seg" id="fdir">Ajouter un dossier</button>' : '') + (!ts.files.length || d.multi ? `<button class="fdrop" id="fpick"><b>${ts.files.length ? 'Ajouter un fichier' : 'Choisis un fichier'}</b>ou glisse-le n'importe où sur la fenêtre${d.accept ? ` · .${acc}` : ''}</button>` : '');
   }
   renderPlayer();
@@ -1009,6 +1009,11 @@ function renderTool() {
 tv.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || ts.job) return;
   if (b.dataset.k) { ts.v[b.dataset.k] = b.dataset.v; $('#terr').textContent = ''; renderTool(); return tf.querySelector(`[data-k="${b.dataset.k}"][data-v="${CSS.escape(b.dataset.v)}"]`)?.focus() }
+  if (b.dataset.view) return openView(ts.files[+b.dataset.view], null, false, b);
+  if (b.dataset.vout) return openView(await fileInfo(ts.outs[0]), ts.outs.length == 1 && ts.ins.length == 1 ? ts.ins[0] : null, true, b);
+  if (b.dataset.next) return chainTo(b.dataset.next);
+  if (b.id == 'tother') { const o = ts.outs; closeSec(); return grabPaths(o) }
+  if (b.id == 'tinter') { if (await trashOut(st.inter.map(out => ({ out })))) { st.inter = []; b.remove() } return }
   if (b.dataset.rm) { ts.files.splice(+b.dataset.rm, 1); applyDefaults(); renderTool(); return (tin.querySelector('[data-rm], #fpick'))?.focus() }
   if (b.dataset.up || b.dataset.down) {
     const i = +(b.dataset.up ?? b.dataset.down), j = b.dataset.up ? i - 1 : i + 1;
@@ -1056,6 +1061,77 @@ async function addInputs(paths) {
   $('#terr').textContent = ''; renderTool();
 }
 
+/* ---------- Aperçu plein écran ---------- */
+const VIEW = ['image', 'video', 'audio', 'pdf'], viewer = $('#viewer'), vbody = $('#vbody');
+let vw = null; // { cur, alt, isOut, page, back }
+async function openView(f, alt, isOut, back) {
+  vw = { cur: f, alt, isOut, page: 1, back }; viewer.hidden = false; await showView(); $('#vclose').focus();
+}
+function closeView() { if (viewer.hidden) return; vbody.querySelector('video, audio')?.pause(); vbody.innerHTML = ''; viewer.hidden = true; vw.back?.focus(); vw = null }
+async function showView() {
+  const f = vw.cur, old = vbody.querySelector('video, audio'), pos = old ? old.currentTime : 0, play = old && !old.paused;
+  $('#vname').textContent = (vw.alt ? (vw.isOut ? 'Résultat · ' : 'Original · ') : '') + f.name;
+  $('#vab').hidden = !vw.alt; $('#vab').textContent = vw.isOut ? 'Voir l\'original (A)' : 'Voir le résultat (A)';
+  $('#vpage').textContent = '';
+  const none = m => vbody.innerHTML = `<p>${esc(m)}</p>`;
+  if (f.kind == 'image') WEB_IMG.includes(extOf(f.name)) ? vbody.innerHTML = `<img class="alpha" src="${esc(src(f.path))}" alt="${esc(f.name)}">` : none('Ce format d\'image ne s\'affiche pas ici. Convertis-le en PNG ou JPG pour le voir.');
+  else if (f.kind == 'video' || f.kind == 'audio') {
+    vbody.innerHTML = `<${f.kind} controls src="${esc(src(f.path))}"></${f.kind}>`;
+    const m = vbody.firstChild; m.onerror = () => none('Ce format ne se lit pas dans l\'aperçu. Convertis-le en MP4 (ou MP3) pour le lire ici.');
+    m.onloadedmetadata = () => { m.currentTime = Math.min(pos, m.duration || 0); if (play) m.play() };
+  } else if (f.kind == 'pdf') {
+    if (f.locked) return none('Ce PDF est protégé par un mot de passe : retire-le avec Protéger pour le voir.');
+    const n = f.pages || 1; vw.page = Math.min(vw.page, n);
+    $('#vpage').textContent = n > 1 ? `page ${vw.page} / ${n} · ← →` : '';
+    try {
+      const out = await invoke('write_temp', { name: `octool-pv-${hash(f.path + f.bytes)}-${vw.page}.png`, content: '' });
+      await invoke('capture', { prog: 'mutool', args: ['draw', '-q', '-r', '110', '-o', out, f.path, String(vw.page)] });
+      if (vw?.cur == f) vbody.innerHTML = `<img class="page" src="${esc(src(out))}?${Date.now()}" alt="Page ${vw.page}">`;
+    } catch { none('Cette page n\'a pas pu être affichée.') }
+  } else none('Pas d\'aperçu pour ce type de fichier.');
+}
+const swapView = () => { if (!vw?.alt) return; [vw.cur, vw.alt] = [vw.alt, vw.cur]; vw.isOut = !vw.isOut; showView() };
+$('#vclose').onclick = closeView; $('#vab').onclick = swapView;
+
+/* ---------- Enchaîner : le résultat devient l'entrée de l'outil suivant ---------- */
+// outils proposés après chacun, dans l'ordre conseillé (compresser et protéger en dernier)
+const NEXT = {
+  'video:Convertir': ['video:Couper', 'video:Compresser'], 'video:Couper': ['video:Compresser', 'video:Vers GIF', 'video:Convertir'],
+  'video:Fusionner': ['video:Couper', 'video:Compresser'], 'video:Éditer': ['video:Upscale IA', 'video:Compresser'],
+  'video:Sous-titres': ['video:Compresser'], 'video:Vers GIF': ['image:Compresser'],
+  'video:Extraire une image': ['image:Détourage', 'image:Upscale IA', 'image:Redimensionner'],
+  'video:Upscale IA': ['video:Compresser'], 'video:60 FPS': ['video:Upscale IA', 'video:Compresser'],
+  'image:Pivoter': ['image:Détourage', 'image:Redimensionner', 'image:Compresser'], 'image:Détourage': ['image:Redimensionner', 'image:Compresser'],
+  'image:Upscale IA': ['image:Redimensionner', 'image:Compresser'], 'image:Redimensionner': ['image:Compresser', 'pdf:PDF ↔ images'],
+  'image:Convertir': ['image:Redimensionner', 'image:Compresser'], 'image:Compresser': ['pdf:PDF ↔ images'],
+  'audio:Enregistrer': ['audio:Réduire le bruit', 'audio:Couper', 'audio:Volume'], 'audio:Couper': ['audio:Volume', 'audio:Fusionner', 'audio:Convertir'],
+  'audio:Réduire le bruit': ['audio:Égaliseur', 'audio:Volume'], 'audio:Égaliseur': ['audio:Volume', 'audio:Convertir'],
+  'audio:Volume': ['audio:Convertir'], 'audio:Fusionner': ['audio:Volume'], 'audio:Convertir': ['audio:Couper'],
+  'pdf:Fusionner': ['pdf:Filigrane', 'pdf:Compresser', 'pdf:Protéger'], 'pdf:Découper': ['pdf:Signer', 'pdf:Compresser', 'pdf:Protéger'],
+  'pdf:OCR': ['pdf:Signer', 'pdf:Protéger'], 'pdf:Filigrane': ['pdf:Signer', 'pdf:Protéger'], 'pdf:Signer': ['pdf:Compresser', 'pdf:Protéger'],
+  'pdf:Compresser': ['pdf:Protéger'], 'pdf:PDF ↔ images': ['pdf:OCR', 'pdf:Compresser', 'image:Upscale IA', 'image:Compresser'],
+  'dl:Télécharger': ['video:Couper', 'video:Compresser', 'audio:Couper', 'audio:Convertir'],
+};
+st.made = new Set(); st.inter = []; // fichiers créés par Octool ; ceux qui ont servi d'étape
+function nextTools(key, infos) {
+  const fits = k => { const d = D[k]; return d && !d.soon && (infos.length == 1 || d.multi) && infos.every(f => !d.accept || d.accept.includes(f.kind)) && !(k.startsWith('pdf:') && k != 'pdf:Protéger' && infos.some(f => f.locked)) };
+  return [...new Set([...(NEXT[key] || []), 'send:Vers téléphone'])].filter(k => k != key && fits(k)).slice(0, 4);
+}
+async function chainTo(k) {
+  const [sec, tool] = k.split(':'), infos = await Promise.all(ts.outs.map(fileInfo));
+  st.files = infos; openTool(idx(sec), tool);
+}
+function showNext(key, outs) {
+  ts.outs = outs; if (!outs.length) return;
+  Promise.all(outs.map(fileInfo)).then(infos => {
+    if (ts.outs != outs) return;
+    const nx = nextTools(key, infos), lbl = k => k.startsWith(key.split(':')[0] + ':') ? k.split(':')[1] : `${S[idx(k.split(':')[0])].n} · ${k.split(':')[1]}`;
+    $('#tout').insertAdjacentHTML('beforeend', `<span class="tnext">${VIEW.includes(infos[0].kind) ? '<button class="link" data-vout="1">Voir le résultat</button>' : ''}`
+      + `<small>Continuer avec ${outs.length > 1 ? `ces ${outs.length} fichiers` : 'ce fichier'} :</small>${nx.map(k => `<button class="seg" data-next="${esc(k)}">${esc(lbl(k))}</button>`).join('')}<button class="seg" id="tother">Autre outil…</button>`
+      + (st.inter.length ? `<button class="link" id="tinter">Mettre à la corbeille ${st.inter.length > 1 ? `les ${st.inter.length} étapes intermédiaires` : 'l\'étape intermédiaire'}</button>` : '') + '</span>');
+  });
+}
+
 /* ---------- Lancement et progression ---------- */
 const q = $('#q'), stampEl = $('#stamp');
 const ENG = { mutool: 'PDF', ffmpeg: 'FFmpeg', 'yt-dlp': 'yt-dlp', 'gallery-dl': 'gallery-dl', tar: 'tar' };
@@ -1096,7 +1172,7 @@ $('#tgo').onclick = async () => {
   if (lazy.length) { lazy.forEach(e => wantLazy.add(e.ids[0])); return openSetup() }
   if (miss.length) { $('#terr').textContent = `${miss.map(p => ENG[p] || p).join(', ')} n'est pas installé sur ce PC.`; return }
 
-  const label = ts.tool, def = ts.def, secId = S[ts.sec].id, src = ts.files[0], first = ts.def.url ? (ts.info.title || ts.info.url) : src ? src.name : label;
+  const label = ts.tool, def = ts.def, secId = S[ts.sec].id, src = ts.files[0], ins = [...ts.files], first = ts.def.url ? (ts.info.title || ts.info.url) : src ? src.name : label;
   st.busy = true; setMood('focus'); q.classList.remove('empty'); stampEl.classList.remove('go');
   $('#qn').textContent = jobs.length > 1 && !ts.def.url ? `${jobs.length} fichiers` : first; $('#qa').textContent = label; $('#qe').textContent = '';
   $('#tprog').hidden = false; $('#tgo').hidden = true; $('#tcancel').focus(); setProg(jobs.some(j => j.expect > 0) ? 0 : -1);
@@ -1129,6 +1205,12 @@ $('#tgo').onclick = async () => {
   const sz = src && after && jobs.length == 1 ? `${src.size} → ${size(after)}` + (src.bytes > after ? ` (−${Math.round((1 - after / src.bytes) * 100)} %)` : '') : after ? size(after) : '';
   const same = ts.def == def; // si on est passé sur un autre outil, on ne touche pas à son écran
   if (same) ts.last = out;
+  // sorties finales : pas les brouillons temporaires ni ce qu'un job suivant a consommé
+  const outs = [...new Set(jobs.map(j => j.out).filter((o, i) => o && /\.[a-z0-9]{2,5}$/i.test(o) && !/^octool-/.test(nameOf(o)) && !jobs.slice(i + 1).some(k => Array.isArray(k.args) && k.args.includes(o))))];
+  if (!last.already) {
+    const used = (def.url ? [] : ins).filter(f => st.made.has(f.path) && !outs.includes(f.path) && !st.inter.includes(f.path));
+    st.inter.push(...used.map(f => f.path)); outs.forEach(o => st.made.add(o));
+  }
   void stampEl.offsetWidth; stampEl.classList.add('go'); setMood('proud'); setProg(1);
   $('#qe').textContent = 'terminé';
   const dup = last.already ? 'Ce fichier existait déjà dans Téléchargements : rien n\'a été retéléchargé.' : '';
@@ -1139,6 +1221,7 @@ $('#tgo').onclick = async () => {
       const big = (await Promise.all(jobs.map(async (j, i) => j.out && await invoke('file_size', { path: j.out }) > ts.files[i].bytes))).filter(Boolean).length;
       if (big) $('#tout').insertAdjacentHTML('beforeend', `<span class="note warn" style="display:block;margin-top:10px">${jobs.length == 1 ? `Attention : le résultat (${size(after)}) est plus gros que l'original (${src.size}). Garde plutôt l'original, ou choisis un réglage plus fort.` : `Attention : pour ${big} fichier${big > 1 ? 's' : ''} sur ${jobs.length}, le résultat est plus gros que l'original. Garde plutôt les originaux, ou choisis un réglage plus fort.`}</span>`);
     }
+    ts.ins = ins; showNext(ts.key, outs);
   } else renderTool();
   if (same && out && ['video', 'image', 'pdf'].includes(kindOf(out))) fileInfo(out).then(o => { if (o.thumb && ts.last == out) $('#tout').insertAdjacentHTML('afterbegin', `<img class="rth" src="${esc(o.thumb)}" alt="Aperçu du résultat">`) });
   toast(`<b>✓ Terminé</b>${esc(out ? nameOf(out) : first)}`); say(`Terminé : ${label}.`);
@@ -1355,6 +1438,14 @@ refreshEngines().then(openSetup);
 const DIRS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
 addEventListener('keydown', e => {
   const a = document.activeElement;
+  if (!viewer.hidden) {
+    if (e.key == 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); return closeView() }
+    if (e.key.toLowerCase() == 'a' && !e.ctrlKey) { e.preventDefault(); return swapView() }
+    const n = vw.cur.pages || 1, dp = { ArrowRight: 1, ArrowLeft: -1, PageDown: 1, PageUp: -1 }[e.key];
+    if (vw.cur.kind == 'pdf' && dp && vw.page + dp >= 1 && vw.page + dp <= n) { e.preventDefault(); vw.page += dp; showView() }
+    if (e.key == 'Tab') { const fs = [...viewer.querySelectorAll('button:not([hidden]), video, audio')], i = fs.indexOf(a); e.preventDefault(); fs[(i + (e.shiftKey ? -1 : 1) + fs.length) % fs.length]?.focus() }
+    return;
+  }
   if (!setupEl.hidden) { if (e.key == 'Escape' && !setupBusy) { e.preventDefault(); e.stopImmediatePropagation(); closeSetup() } return }
   if (e.key == 'Escape' && !binP.hidden) { e.preventDefault(); e.stopImmediatePropagation(); return closeBin() }
   if (e.key == 'Escape' && tv.classList.contains('open') && a != $('#k')) { e.preventDefault(); e.stopImmediatePropagation(); return back() }

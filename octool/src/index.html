@@ -143,6 +143,17 @@ kbd{font:600 11px 'JetBrains Mono',monospace;border:1px solid rgba(27,26,34,.35)
 .cta:hover span{transform:rotate(-1.5deg) scale(1.03)}
 .cta:disabled{cursor:not-allowed}
 .cta:disabled span{background:var(--lav);color:var(--ink);transform:none}
+#viewer{position:fixed;inset:0;z-index:9500;background:rgba(22,21,28,.95);display:flex;flex-direction:column;color:#EFE8DC}
+#viewer[hidden]{display:none}
+#vbar{display:flex;align-items:center;gap:18px;padding:14px 20px}
+#vbar b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+#vbar .link{color:#EFE8DC}#vpage{opacity:.75;font-size:12.5px}
+#vbody{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:0 20px 20px}
+#vbody img,#vbody video{max-width:100%;max-height:100%;object-fit:contain}
+#vbody img.alpha{background:repeating-conic-gradient(#d6d2ca 0 25%,#fff 0 50%) 0 0/18px 18px}
+#vbody img.page{background:#fff;box-shadow:0 6px 30px rgba(0,0,0,.4)}
+#vbody audio{width:min(640px,92%)}#vbody p{max-width:460px;text-align:center;line-height:1.5}
+.tnext{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}.tnext small{flex-basis:100%;margin-top:4px;color:var(--ink2)}.tnext #tinter{flex-basis:100%;text-align:left;margin-top:4px}
 #toast{position:absolute;left:50%;bottom:18px;z-index:7;transform:translate(-50%,140%);background:var(--ink);color:var(--washi);padding:10px 18px;border-radius:4px;font-size:14px;transition:transform .6s cubic-bezier(.3,1.1,.5,1)}
 #toast b{color:var(--jade);margin-right:6px}
 #toast.show{transform:translate(-50%,0)}
@@ -366,6 +377,7 @@ aside{padding:30px 30px 18px;display:flex;flex-direction:column;gap:34px;min-hei
         </div>
       </section>
       <div id="toast" role="status"></div>
+      <div id="viewer" role="dialog" aria-modal="true" aria-label="Aperçu" hidden><div id="vbar"><b id="vname"></b><span id="vpage" class="mono"></span><button id="vab" class="link" hidden></button><button id="vclose" class="link">Fermer · Échap</button></div><div id="vbody"></div></div>
     </main>
     <aside aria-label="Raccourcis">
       <div class="search">
