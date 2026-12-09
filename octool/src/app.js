@@ -575,11 +575,11 @@ for (var i = 0; i < n; i++) {
 }
 doc.bake(); doc.save(a[1], "garbage,compress");`;
 const SIGN_JS = `var a = scriptArgs, doc = Document.openDocument(a[0]), n = doc.countPages();
-var page = doc.loadPage(a[3] == "last" ? n - 1 : 0), b = page.getBounds(), img = new Image(a[2]);
-var W = (b[2] - b[0]) * parseFloat(a[5]), H = W * img.getHeight() / img.getWidth(), m = (b[2] - b[0]) * 0.06;
-var x0 = a[4] == "left" ? b[0] + m : b[2] - m - W, y1 = b[3] - m;
+var page = doc.loadPage(Math.min(n, Math.max(1, parseInt(a[3]) || n)) - 1), b = page.getBounds(), img = new Image(a[2]);
+var pw = b[2] - b[0], ph = b[3] - b[1], W = pw * parseFloat(a[5]), H = W * img.getHeight() / img.getWidth(), p = a[4].split(",");
+var x0 = Math.max(b[0], Math.min(b[2] - W, b[0] + pw * parseFloat(p[0]) - W / 2)), y0 = Math.max(b[1], Math.min(b[3] - H, b[1] + ph * parseFloat(p[1]) - H / 2));
 var an = page.createAnnotation("Stamp");
-an.setRect([x0, y1 - H, x0 + W, y1]); an.setStampImage(img); an.update();
+an.setRect([x0, y0, x0 + W, y0 + H]); an.setStampImage(img); an.update();
 doc.bake(); doc.save(a[1], "garbage,compress");`;
 const muScript = async (name, js) => invoke('write_temp', { name, content: js });
 Object.assign(D, {
@@ -600,13 +600,13 @@ Object.assign(D, {
     accept: ['pdf'], desc: 'Pose l\'image de ta signature (photo ou scan, PNG transparent idéalement) sur une page. Ce n\'est pas une signature électronique certifiée.',
     check: c => pdfGuard(c),
     fields: [{ k: 'img', label: 'Image de la signature', type: 'file', exts: ['png', 'jpg', 'jpeg'], def: () => { try { return localStorage.getItem('octool.sign') || '' } catch { return '' } } },
-    { k: 'pg', label: 'Page', type: 'seg', opts: [['last', 'Dernière page'], ['first', 'Première page']], def: 'last' },
-    { k: 'pos', label: 'Position', type: 'seg', opts: [['right', 'En bas à droite'], ['left', 'En bas à gauche']], def: 'right' },
+    { k: 'pg', label: 'Page (clique sur celle à signer)', type: 'pages', def: f => String(f?.pages || 1) },
+    { k: 'at', label: 'Position : clique sur la page, ou flèches pour déplacer', type: 'place', def: '0.75,0.88' },
     { k: 'sz', label: 'Taille', type: 'seg', opts: [['0.2', 'Petite'], ['0.3', 'Moyenne'], ['0.4', 'Grande']], def: '0.3' }],
     build: one(async (f, v) => {
       if (!v.img) throw 'Choisis l\'image de ta signature.';
       const out = await outPath(f, 'signé', 'pdf');
-      return MU(['run', await muScript('octool-signer.js', SIGN_JS), f.path, out, v.img, v.pg, v.pos, v.sz], out);
+      return MU(['run', await muScript('octool-signer.js', SIGN_JS), f.path, out, v.img, v.pg, v.at, v.sz], out);
     }),
   },
 });
@@ -639,7 +639,8 @@ Object.assign(D, {
     check: c => pdfGuard(c) || (c.f?.pages == 1 ? 'Ce document n\'a qu\'une seule page.' : ''),
     note: c => c.f?.pages ? `Le document a ${c.f.pages} pages.` : '',
     fields: [{ k: 'mode', label: 'Méthode', type: 'cards', def: 'keep', opts: [['keep', 'Garder des pages', 'Un nouveau PDF avec les pages choisies'], ['each', 'Une page par fichier', 'Chaque page devient un PDF']] },
-    { k: 'pages', label: 'Pages à garder', type: 'text', def: c => c?.pages ? `1-${Math.min(c.pages, Math.ceil(c.pages / 2))}` : '1', hint: 'Par exemple 1-3, 5, 8-10', show: v => v.mode == 'keep' }],
+    { k: 'pages', label: 'Pages à garder', type: 'text', def: c => c?.pages ? `1-${Math.min(c.pages, Math.ceil(c.pages / 2))}` : '1', hint: 'Par exemple 1-3, 5, 8-10', show: v => v.mode == 'keep' },
+    { k: 'pages', label: 'Ou clique sur les pages à garder', type: 'pages', many: true, show: v => v.mode == 'keep' }],
     build: async (files, v) => { const f = files[0];
       if (v.mode == 'keep') {
         const pages = pageList(v.pages, f.pages), out = await outPath(f, 'pages ' + pages.replace(/,/g, ' '), 'pdf');
@@ -998,6 +999,7 @@ function renderTool() {
     const body = fd.type == 'seg' ? `<div>${optsOf(fd, c).map(o => `<button class="seg" data-k="${fd.k}" data-v="${esc(o.v)}" aria-pressed="${v == o.v}"${o.off ? ' disabled' : ''}>${esc(o.n)}</button>`).join('')}</div>`
       : fd.type == 'cards' ? `<div class="cards">${optsOf(fd, c).map(o => `<button class="card2" data-k="${fd.k}" data-v="${esc(o.v)}" aria-pressed="${v == o.v}"${o.off ? ' disabled' : ''}><b>${esc(o.n)}</b><small>${esc(o.s)}</small></button>`).join('')}</div>`
         : fd.type == 'range' ? `<div><input type="range" data-k="${fd.k}" min="${fd.min}" max="${fd.max}" step="1" value="${v}" aria-label="${esc(fd.label)}"> <output>${v > 0 ? '+' : ''}${v}</output></div>`
+          : fd.type == 'pages' ? gridHtml(fd, v) : fd.type == 'place' ? placeHtml(v)
           : fd.type == 'file' ? `<div class="fbox"><div><b>${v ? esc(nameOf(v)) : 'Aucun fichier'}</b><small>.${fd.exts.join(', .')}</small></div><button class="link" data-file="${fd.k}">Choisir</button></div>`
             : `<input type="${fd.type == 'password' ? 'password' : 'text'}" data-k="${fd.k}" value="${esc(v)}" placeholder="${esc(fd.ph || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(val(fd.label, c))}">${hint ? `<small style="color:var(--ink2)">${esc(hint)}</small>` : ''}`;
     return `<div class="fld"><span>${esc(val(fd.label, c))}</span>${body}${fd.type != 'text' && hint ? `<small style="color:var(--ink2)">${esc(hint)}</small>` : ''}</div>`;
@@ -1010,6 +1012,12 @@ function renderTool() {
 tv.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || ts.job) return;
   if (b.dataset.k) { ts.v[b.dataset.k] = b.dataset.v; $('#terr').textContent = ''; renderTool(); return tf.querySelector(`[data-k="${b.dataset.k}"][data-v="${CSS.escape(b.dataset.v)}"]`)?.focus() }
+  if (b.dataset.pg) {
+    const n = +b.dataset.pg, k = b.dataset.pk, fd = ts.def.fields.find(x => x.k == k && x.type == 'pages');
+    if (fd.many) { const s = pageSet(ts.v[k], ts.files[0].pages); s.has(n) ? s.delete(n) : s.add(n); ts.v[k] = pageStr(s) } else ts.v[k] = String(n);
+    $('#terr').textContent = ''; renderTool(); return tf.querySelector(`[data-pg="${n}"]`)?.focus();
+  }
+  if (b.dataset.place) { if (!e.detail) return; const r = b.firstChild.getBoundingClientRect(); return placeAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height) }
   if (b.dataset.view) return openView(ts.files[+b.dataset.view], null, false, b);
   if (b.dataset.vout) return openView(await fileInfo(ts.outs[0]), ts.outs.length == 1 && ts.ins.length == 1 ? ts.ins[0] : null, true, b);
   if (b.dataset.next) return chainTo(b.dataset.next);
@@ -1040,6 +1048,7 @@ tv.addEventListener('input', e => {
   ts.v[k] = e.target.type == 'range' ? +e.target.value : e.target.value;
   if (e.target.type == 'range') e.target.nextElementSibling.textContent = (ts.v[k] > 0 ? '+' : '') + ts.v[k];
   $('#terr').textContent = '';
+  if (k == 'pages') { const s = pageSet(ts.v.pages, ts.files[0]?.pages); tf.querySelectorAll('.pg[data-pk="pages"]').forEach(b => b.setAttribute('aria-pressed', s.has(+b.dataset.pg))) }
   // les notes qui dépendent d'un champ texte (ex. largeur → aperçu de taille) se mettent à jour sans perdre le curseur
   const n = tf.querySelector('.note:not(.warn)'), t = ts.def.note && ts.def.note(ctx());
   if (n && t) n.textContent = t;
@@ -1061,6 +1070,43 @@ async function addInputs(paths) {
   applyDefaults();
   $('#terr').textContent = ''; renderTool();
 }
+
+/* ---------- Pages d'un PDF : grille cliquable, position de la signature ---------- */
+// "1-3,5" ↔ ensemble de pages
+const pageSet = (s, n) => { const r = new Set(); for (const p of String(s).replace(/\s/g, '').split(',')) { const [x, y = x] = p.split('-').map(Number); if (x >= 1 && y >= x) for (let i = x; i <= Math.min(y, n || y, x + 9999); i++) r.add(i) } return r };
+const pageStr = set => { const a = [...set].sort((x, y) => x - y), o = []; for (let i = 0; i < a.length; i++) { const s = a[i]; while (a[i + 1] == a[i] + 1) i++; o.push(a[i] > s ? `${s}-${a[i]}` : `${s}`) } return o.join(', ') };
+const GRID_MAX = 400;
+function pdfGrid(f) { // vignettes de toutes les pages en une seule commande, gardées pour ce fichier
+  if (!f.gridP) f.gridP = (async () => {
+    const base = await invoke('write_temp', { name: `octool-pg-${hash(f.path + f.bytes)}-0.png`, content: '' }), at = i => base.replace(/-0\.png$/, `-${i}.png`);
+    await invoke('capture', { prog: 'mutool', args: ['draw', '-q', '-r', '16', '-o', at('%d'), f.path, `1-${f.pages}`] });
+    f.grid = Array.from({ length: f.pages }, (_, i) => src(at(i + 1)) + '?' + f.bytes);
+  })().catch(() => { f.grid = false }).then(() => ts.files[0] == f && renderTool());
+  return '<small style="color:var(--ink2)">Affichage des pages…</small>';
+}
+function gridHtml(fd, v) {
+  const f = ts.files[0]; if (!f?.pages || f.pages > GRID_MAX || f.locked || f.broken) return '';
+  if (!f.grid) return f.grid === false ? '' : pdfGrid(f);
+  const sel = fd.many ? pageSet(v, f.pages) : new Set([+v]);
+  return `<div class="pgrid" role="group" aria-label="${esc(fd.label)}">${f.grid.map((u, i) => `<button class="pg" data-pg="${i + 1}" data-pk="${fd.k}" aria-pressed="${sel.has(i + 1)}" aria-label="Page ${i + 1}"><img src="${esc(u)}" alt="" loading="lazy"><span>${i + 1}</span></button>`).join('')}</div>`;
+}
+function placeHtml(v) {
+  const f = ts.files[0], pg = +ts.v.pg || 1; if (!f?.pages || f.locked || f.broken) return '';
+  f.big = f.big || {};
+  if (!f.big[pg]) {
+    f.big[pg] = (async () => {
+      const out = await invoke('write_temp', { name: `octool-pv-${hash(f.path + f.bytes)}-${pg}.png`, content: '' });
+      await invoke('capture', { prog: 'mutool', args: ['draw', '-q', '-r', '50', '-o', out, f.path, String(pg)] });
+      f.big[pg] = src(out) + '?' + f.bytes;
+    })().catch(() => { f.big[pg] = 'x' }).then(() => ts.files[0] == f && renderTool());
+  }
+  if (typeof f.big[pg] != 'string') return '<small style="color:var(--ink2)">Affichage de la page…</small>';
+  if (f.big[pg] == 'x') return '';
+  const [x, y] = String(v).split(',').map(Number), w = (+ts.v.sz || .3) * 100;
+  const sig = ts.v.img ? `<img class="sig" src="${esc(src(ts.v.img))}" alt="" style="left:${x * 100}%;top:${y * 100}%;width:${w}%">` : `<span class="sig box" style="left:${x * 100}%;top:${y * 100}%;width:${w}%"></span>`;
+  return `<button class="place" data-place="at" aria-label="Position de la signature sur la page ${pg}. Flèches pour la déplacer."><img src="${esc(f.big[pg])}" alt="">${sig}</button>`;
+}
+const placeAt = (x, y) => { ts.v.at = `${Math.min(.98, Math.max(.02, x)).toFixed(3)},${Math.min(.98, Math.max(.02, y)).toFixed(3)}`; renderTool(); tf.querySelector('.place')?.focus() };
 
 /* ---------- Aperçu plein écran ---------- */
 const VIEW = ['image', 'video', 'audio', 'pdf'], viewer = $('#viewer'), vbody = $('#vbody');
@@ -1451,6 +1497,7 @@ addEventListener('keydown', e => {
   if (e.key == 'Escape' && !binP.hidden) { e.preventDefault(); e.stopImmediatePropagation(); return closeBin() }
   if (e.key == 'Escape' && tv.classList.contains('open') && a != $('#k')) { e.preventDefault(); e.stopImmediatePropagation(); return back() }
   const d = DIRS[e.key];
+  if (d && a?.classList.contains('place')) { e.preventDefault(); const [x, y] = ts.v.at.split(',').map(Number), st2 = e.shiftKey ? .1 : .02; return placeAt(x + d[0] * st2, y + d[1] * st2) }
   if (!d || e.ctrlKey || e.altKey || !a || a.tagName != 'BUTTON' || a.closest('.seal')) return;
   // on se déplace parmi les boutons visibles de la même zone, vers le plus proche dans la direction
   const zone = a.closest('#toolv, #panel, #tabs, aside, #dz, #binp'); if (!zone) return;
