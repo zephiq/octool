@@ -13,6 +13,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[derive(Default)]
 struct Jobs(Mutex<HashMap<String, u32>>);
 
+/// Entrée standard gardée ouverte des tâches qu'on arrête proprement (enregistrement : on écrit « q »).
+#[derive(Default)]
+struct Stdins(Mutex<HashMap<String, std::process::ChildStdin>>);
+
 /// Dossier des moteurs téléchargés par Octool (%LOCALAPPDATA%\app.octool.desktop\engines).
 static ENG_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -109,6 +113,18 @@ async fn capture(prog: String, args: Vec<String>) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Comme `capture`, mais renvoie stderr quel que soit le code de retour (liste des micros : ffmpeg l'écrit sur stderr et sort en erreur).
+#[tauri::command]
+async fn capture_err(prog: String, args: Vec<String>) -> Result<String, String> {
+    allowed(&prog)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let o = cmd(&prog).args(&args).stdin(Stdio::null()).output().map_err(|e| format!("{prog} introuvable : {e}"))?;
+        Ok(String::from_utf8_lossy(&o.stderr).into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn engines_dir() -> String {
     ENG_DIR.get().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
@@ -144,16 +160,17 @@ async fn final_url(url: String) -> String {
 }
 
 /// Lance un moteur ; chaque ligne de sortie part vers l'interface (événement « job-line »).
-fn run(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<(), String> {
+fn run(app: AppHandle, id: String, prog: String, args: Vec<String>, keep_stdin: bool) -> Result<(), String> {
     let mut child = cmd(&prog)
         .args(&args)
-        .stdin(Stdio::null())
+        .stdin(if keep_stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{prog} introuvable : {e}"))?;
     let jobs = app.state::<Jobs>();
     jobs.0.lock().unwrap().insert(id.clone(), child.id());
+    if let Some(si) = child.stdin.take() { app.state::<Stdins>().0.lock().unwrap().insert(id.clone(), si); }
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let (a, i) = (app.clone(), id.clone());
     let t_out = std::thread::spawn(move || pump(out, |l| { let _ = a.emit("job-line", (&i, &l)); }));
@@ -170,6 +187,7 @@ fn run(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<()
     let status = child.wait().map_err(|e| e.to_string());
     let _ = t_out.join();
     let tail = t_err.join().unwrap_or_default();
+    app.state::<Stdins>().0.lock().unwrap().remove(&id);
     let cancelled = jobs.0.lock().unwrap().remove(&id).is_none();
     match status? {
         _ if cancelled => Err("Annulé.".into()),
@@ -179,15 +197,25 @@ fn run(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<()
 }
 
 #[tauri::command]
-async fn run_job(app: AppHandle, id: String, prog: String, args: Vec<String>) -> Result<(), String> {
+async fn run_job(app: AppHandle, id: String, prog: String, args: Vec<String>, keep_stdin: Option<bool>) -> Result<(), String> {
     allowed(&prog)?;
-    tauri::async_runtime::spawn_blocking(move || run(app, id, prog, args)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || run(app, id, prog, args, keep_stdin.unwrap_or(false))).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 fn cancel_job(jobs: State<Jobs>, id: String) {
     if let Some(pid) = jobs.0.lock().unwrap().remove(&id) {
         let _ = cmd("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+    }
+}
+
+/// Arrête proprement une tâche qui garde son entrée ouverte : ffmpeg reçoit « q », termine le fichier puis s'arrête (pas de fichier abîmé).
+#[tauri::command]
+fn stop_job(stdins: State<Stdins>, id: String) {
+    use std::io::Write;
+    if let Some(mut si) = stdins.0.lock().unwrap().remove(&id) {
+        let _ = si.write_all(b"q\n");
+        let _ = si.flush();
     }
 }
 
@@ -230,6 +258,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
+        .manage(Stdins::default())
         .setup(|app| {
             use tauri::Manager;
             if let Ok(d) = app.path().app_local_data_dir() {
@@ -239,7 +268,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, engines_dir, remove_file, move_file, send::send_start, send::send_stop, send::qr_svg])
+        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, stop_job, capture_err, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, engines_dir, remove_file, move_file, send::send_start, send::send_stop, send::qr_svg])
         .run(tauri::generate_context!())
         .expect("Octool n'a pas pu démarrer");
 }
