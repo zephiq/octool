@@ -30,6 +30,14 @@ const src = p => T.core.convertFileSrc(p);
 const hash = t => { let h = 0; for (const c of t) h = (h * 31 + c.charCodeAt(0)) | 0; return (h >>> 0).toString(36) };
 async function thumbOf(f) {
   if (f.kind == 'image' && WEB_IMG.includes(extOf(f.name))) return src(f.path);
+  if (f.kind == 'pdf') {
+    if (f.locked || f.broken) return '';
+    try {
+      const out = await invoke('write_temp', { name: `octool-th-${hash(f.path + f.bytes)}.png`, content: '' });
+      await invoke('capture', { prog: 'mutool', args: ['draw', '-q', '-r', '40', '-o', out, f.path, '1'] });
+      return src(out) + '?' + Date.now();
+    } catch { return '' }
+  }
   if (f.kind != 'image' && !(f.kind == 'video' && f.w)) return '';
   try {
     const out = await invoke('write_temp', { name: `octool-th-${hash(f.path + f.bytes)}.jpg`, content: '' });
@@ -59,11 +67,18 @@ async function fileInfo(path) {
   }
   if (f.kind == 'archive') {
     try {
-      const list = (await invoke('capture', { prog: 'tar', args: ['-tf', path] })).split(/\r?\n/).filter(x => x && !/(^|\/)(__MACOSX\/|\._)/.test(x.replace(/\\/g, '/')));
+      const raw = (await invoke('capture', { prog: 'tar', args: ['-tf', path] })).split(/\r?\n/).filter(Boolean);
+      const list = raw.filter(x => !/(^|\/)(__MACOSX\/|\._)/.test(x.replace(/\\/g, '/')));
+      // mot de passe : le contenu d'un zip se liste sans mot de passe, mais lire la plus petite entrée échoue
+      try {
+        const sizes = (await invoke('capture', { prog: 'tar', args: ['-tvf', path] })).split(/\r?\n/).filter(Boolean).map(l => +l.trim().split(/\s+/)[4]);
+        const k = raw.map((n, i) => i).filter(i => sizes.length == raw.length && !raw[i].endsWith('/') && !/^-|[*?[\]\\]/.test(raw[i]) && sizes[i] > 0).sort((a, b) => sizes[a] - sizes[b])[0];
+        if (k != null) await invoke('capture', { prog: 'tar', args: ['-xOf', path, raw[k].replace(/[^ -~]+/g, '*')] }); // accents : on passe par un motif
+      } catch (e) { if (/passphrase|encrypted/i.test(String(e))) f.locked = true }
       f.entries = list.filter(x => !x.endsWith('/')).length;
       const tops = new Set(list.map(x => x.replace(/\\/g, '/').split('/')[0]));
       f.top = tops.size == 1 && list.some(x => /[\\/]/.test(x)) ? [...tops][0] : null;
-    } catch (e) { f.broken = String(e) }
+    } catch (e) { /passphrase|encrypted/i.test(String(e)) ? f.locked = true : f.broken = String(e) }
   }
   if (f.kind == 'pdf') {
     try {
@@ -384,27 +399,26 @@ const D = {
   },
 
   'arch:Extraire': {
-    accept: ['archive'], desc: 'Décompresse une archive à côté d\'elle.', fields: [],
-    check: c => c.f?.broken ? 'Cette archive est illisible ou protégée par un mot de passe.' : '',
-    note: c => c.f?.entries == null ? '' : c.f.top ? `${c.f.entries} fichier${c.f.entries > 1 ? 's' : ''}, déjà rangés dans un dossier « ${c.f.top} » : il sera posé tel quel à côté de l'archive.` : `${c.f.entries} fichier${c.f.entries > 1 ? 's' : ''} : ils seront rangés dans un nouveau dossier « ${stemOf(c.f.name)} ».`,
-    build: one(async f => {
-      const dir = dirOf(f.path);
-      // l'archive contient déjà un dossier unique : on le pose tel quel (s'il n'existe pas déjà), sinon on crée un dossier
-      if (f.top && await invoke('unique_path', { path: dir + '\\' + f.top }) == dir + '\\' + f.top)
-        return { prog: 'tar', args: ['-xf', f.path, '-C', dir], out: dir + '\\' + f.top, expect: 0 };
-      const out = await invoke('unique_path', { path: dir + '\\' + stemOf(f.name) });
+    accept: ['archive'], desc: 'Décompresse une archive à côté d\'elle, dans un nouveau dossier.',
+    fields: [{ k: 'pw', label: 'Mot de passe', type: 'password', def: '', show: (v, c) => c.f?.locked }],
+    check: c => c.f?.broken ? 'Cette archive est illisible.' : '',
+    note: c => c.f?.locked ? 'Cette archive est protégée par un mot de passe : écris-le pour l\'ouvrir.' : c.f?.entries == null ? '' : `${c.f.entries} fichier${c.f.entries > 1 ? 's' : ''} : ils seront rangés dans un nouveau dossier à côté de l'archive.`,
+    build: one(async (f, v) => {
+      if (f.locked && !v.pw) throw 'Écris le mot de passe de l\'archive.';
+      const out = await invoke('unique_path', { path: dirOf(f.path) + '\\' + stemOf(f.name) });
       await invoke('make_dir', { path: out });
-      return { prog: 'tar', args: ['-xf', f.path, '-C', out], out, expect: 0 };
+      // un seul dossier racine : on le remonte ; en cas d'échec le dossier partiel part à la corbeille
+      return { prog: 'tar', args: [...(f.locked ? ['--passphrase', v.pw] : []), '-xf', f.path, '-C', out], out, expect: 0, trash: out, after: () => invoke('hoist_dir', { path: out }) };
     }),
   },
   'arch:Créer': {
-    accept: null, multi: true, desc: 'Rassemble un ou plusieurs fichiers dans une archive.',
+    accept: null, multi: true, desc: 'Rassemble des fichiers et des dossiers dans une archive.', dirs: true,
     note: c => c.files.length ? `${c.files.length} fichier${c.files.length > 1 ? 's' : ''} · ${size(c.files.reduce((a, f) => a + f.bytes, 0))} au total.` : '',
     fields: [{ k: 'fmt', label: 'Format', type: 'seg', opts: [['ZIP', 'ZIP (s\'ouvre partout)'], ['TAR', 'TAR']], def: 'ZIP' }],
     build: async (files, v) => {
       const base = files.length == 1 ? stemOf(files[0].name) : 'archive';
       const out = await invoke('unique_path', { path: `${dirOf(files[0].path)}\\${base}.${v.fmt.toLowerCase()}` });
-      return [{ prog: 'tar', args: [...(v.fmt == 'ZIP' ? ['--options', 'zip:hdrcharset=UTF-8'] : []), '-a', '-c', '-f', out, ...files.flatMap(f => ['-C', dirOf(f.path), f.name])], out, expect: 0 }];
+      return [{ prog: 'tar', args: [...(v.fmt == 'ZIP' ? ['--options', 'zip:hdrcharset=UTF-8'] : []), '-a', '-c', '-f', out, ...files.flatMap(f => ['-C', dirOf(f.path), './' + f.name])], out, expect: 0 }];
     },
   },
 
@@ -664,7 +678,9 @@ function dlJobs(v, i) {
     return jobs;
   }
   const list = i.kind == 'playlist' || v.scope == 'all';
-  const where = BY_AUTHOR.includes(i.site) && !list ? ['-o', '%(uploader)s - %(title).80B.%(ext)s'] : list ? ['--yes-playlist', '-o', '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s'] : [];
+  const where = BY_AUTHOR.includes(i.site) && !list ? ['-o', '%(uploader)s - %(title).80B [%(id)s].%(ext)s'] : list ? ['--yes-playlist', '-o', '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s'] : [];
+  // titre générique : l'identifiant évite d'écraser ou d'ignorer un autre fichier du même nom
+  if (i.generic && !where.length) where.push('-o', '%(title)s [%(id)s].%(ext)s');
   const fmt = v.fmt.toLowerCase();
   if (!VFMT.includes(v.fmt)) {
     const pick = { m4a: ['-f', 'ba[ext=m4a]/ba/b'], opus: ['-f', 'ba[acodec=opus]/ba/b'] }[fmt] || [];
@@ -692,7 +708,9 @@ function urlError(e) {
 }
 let urlToken = 0, urlTimer;
 async function analyzeUrl(raw) {
-  const url = raw.trim(), tok = ++urlToken;
+  // texte collé (« Regarde ça https://… ») : on garde le premier lien
+  const url = (raw.match(/https?:\/\/[^\s<>"']+/)?.[0].replace(/[.,;:!?)\]]+$/, '')) || raw.trim(), tok = ++urlToken;
+  const inp = $('#lurl'); if (inp && url != inp.value && /^https?:/.test(url)) inp.value = url;
   if (!url) { ts.info = null; return renderTool() }
   if (!/^https?:\/\/\S+\.\S+/.test(url)) { ts.info = { state: 'err', msg: 'Colle un lien complet, qui commence par https://' }; return renderTool() }
   ts.info = { state: 'loading', url }; renderTool();
@@ -703,7 +721,7 @@ async function analyzeUrl(raw) {
     if (/tiktok\.com\/.*\/photo\//i.test(u)) info = { state: 'ok', kind: 'photos', url: u, site: 'TikTok', title: 'Diaporama photo' };
     else {
       const j = JSON.parse(await invoke('capture', { prog: 'yt-dlp', args: ['-J', '--flat-playlist', '--no-playlist', '--no-warnings', u] }));
-      const base = { state: 'ok', url: u, title: j.title, site: SITES[(j.extractor_key || '').replace(/Tab$/, '')] || (j.extractor_key || j.extractor || '').replace(/Tab$/, ''), by: j.uploader || j.channel, thumb: j.thumbnail || j.thumbnails?.at(-1)?.url };
+      const base = { state: 'ok', url: u, title: j.title, site: SITES[(j.extractor_key || '').replace(/Tab$/, '')] || (j.extractor_key || j.extractor || '').replace(/Tab$/, ''), by: j.uploader || j.channel, generic: !j.title || /^\d{6,}$/.test(j.title) || /^(video|vidéo)( \d+)?$/i.test(j.title) || /^(\s*#\S+)+\s*$/.test(j.title), thumb: j.thumbnail || j.thumbnails?.at(-1)?.url };
       if (j._type == 'playlist') {
         const es = j.entries || [];
         info = { ...base, kind: 'playlist', count: j.playlist_count || es.length, dur: es.reduce((a, e) => a + (e.duration || 0), 0), thumb: base.thumb || es[0]?.thumbnails?.at(-1)?.url };
@@ -716,7 +734,7 @@ async function analyzeUrl(raw) {
         info = {
           ...base, kind: audioOnly ? 'audio' : 'video', dur: j.duration, vids, auds, heights, fps,
           maxH264: Math.max(0, ...vids.filter(f => /^avc1|^h264/.test(f.vcodec)).map(f => f.height)) || 9999,
-          inList: /[?&]list=/.test(u),
+          inList: /[?&]list=(?!RD)/.test(u), // les Mix (list=RD) sont sans fin : pas de « toute la playlist »
         };
       }
     }
@@ -734,7 +752,14 @@ async function analyzeUrl(raw) {
 }
 function renderLink() {
   if (!tin.querySelector('#lurl')) {
-    tin.innerHTML = `<div class="fld"><span>Lien</span><input type="text" id="lurl" placeholder="https://…" autocomplete="off" spellcheck="false" aria-describedby="lcard"></div><div id="lcard" aria-live="polite"></div>`;
+    tin.innerHTML = `<div class="fld"><span>Lien</span><input type="text" id="lurl" placeholder="https://…" autocomplete="off" spellcheck="false" aria-describedby="lcard"></div><div id="lcard" aria-live="polite"></div><div class="sact"><button class="link" id="ytup">Mettre à jour le moteur de téléchargement</button><span class="note" id="ytupr" role="status"></span></div>`;
+    $('#ytup').onclick = async () => {
+      if (st.busy) return toast('Une tâche est déjà en cours.');
+      const r = $('#ytupr'), b = $('#ytup'); b.disabled = true; r.textContent = 'Mise à jour…';
+      try { r.textContent = /up to date/i.test(await invoke('capture', { prog: 'yt-dlp', args: ['-U'] })) ? 'Le moteur est déjà à jour.' : 'Moteur mis à jour.' }
+      catch (e) { r.textContent = /introuvable/.test(e) ? 'yt-dlp n\'est pas installé sur ce PC.' : 'Mise à jour impossible. Vérifie ta connexion internet.' }
+      b.disabled = false;
+    };
     const inp = tin.querySelector('#lurl');
     inp.value = ts.info?.url || '';
     inp.addEventListener('input', () => { clearTimeout(urlTimer); urlTimer = setTimeout(() => analyzeUrl(inp.value), 600) });
@@ -785,7 +810,7 @@ function openTool(i, t) {
   tv.classList.add('open'); tv.inert = false; panel.inert = true; crumb(2);
   setTimeout(() => (tv.querySelector('#lurl, #tin button, #tfields input, #tfields button:not([disabled])') || $('#th')).focus(), RM ? 0 : 300);
 }
-function closeTool() { if (!tv.classList.contains('open')) return; tv.classList.remove('open'); tv.inert = true; panel.inert = st.sec < 0; st.tool = null; urlToken++ }
+function closeTool() { if (!tv.classList.contains('open')) return; $('#tplay video, #tplay audio')?.pause(); tv.classList.remove('open'); tv.inert = true; panel.inert = st.sec < 0; st.tool = null; urlToken++ }
 // fermer une section ferme aussi son outil
 const _closeSec = closeSec;
 closeSec = function (r) { closeTool(); _closeSec(r) };
@@ -834,7 +859,7 @@ function renderTool() {
   else {
     const acc = d.accept ? d.accept.map(k => EXT[k].join(', .')).join(', .') : 'tous les fichiers';
     tin.innerHTML = ts.files.map((f, j) => `<div class="fbox">${f.thumb ? `<img class="fth" src="${esc(f.thumb)}" alt="">` : `<span class="fth ic">${ICON[f.kind] || ICON.other}</span>`}<div><b>${esc(f.name)}</b><small>${esc(describe(f))}</small></div><button class="link" data-rm="${j}" aria-label="Retirer ${esc(f.name)}">Retirer</button></div>`).join('') +
-      (!ts.files.length || d.multi ? `<button class="fdrop" id="fpick"><b>${ts.files.length ? 'Ajouter un fichier' : 'Choisis un fichier'}</b>ou glisse-le n'importe où sur la fenêtre${d.accept ? ` · .${acc}` : ''}</button>` : '');
+      (d.dirs ? '<button class="seg" id="fdir">Ajouter un dossier</button>' : '') + (!ts.files.length || d.multi ? `<button class="fdrop" id="fpick"><b>${ts.files.length ? 'Ajouter un fichier' : 'Choisis un fichier'}</b>ou glisse-le n'importe où sur la fenêtre${d.accept ? ` · .${acc}` : ''}</button>` : '');
   }
   renderPlayer();
   // blocage (ex. vidéo sans son) ou simple info : affichés avant les réglages
@@ -861,6 +886,11 @@ tv.addEventListener('click', async e => {
   if (b.dataset.k) { ts.v[b.dataset.k] = b.dataset.v; $('#terr').textContent = ''; renderTool(); return tf.querySelector(`[data-k="${b.dataset.k}"][data-v="${CSS.escape(b.dataset.v)}"]`)?.focus() }
   if (b.dataset.rm) { ts.files.splice(+b.dataset.rm, 1); applyDefaults(); renderTool(); return (tin.querySelector('[data-rm], #fpick'))?.focus() }
   if (b.id == 'fpick') return pickFiles();
+  if (b.id == 'fdir') {
+    const p = await T.dialog.open({ directory: true }); if (!p) return;
+    if (!ts.files.some(f => f.path == p)) ts.files.push({ path: p, name: nameOf(p), kind: 'folder', bytes: 0, size: 'dossier' });
+    applyDefaults(); $('#terr').textContent = ''; return renderTool();
+  }
   if (b.dataset.mark) return mark(b.dataset.mark);
   if (b.dataset.file) {
     const fd = ts.def.fields.find(x => x.k == b.dataset.file);
@@ -912,7 +942,9 @@ T.event.listen('job-line', e => {
   let m;
   if ((m = line.match(/^out_time_us=(\d+)/)) && j.expect > 0) j.part = Math.min(1, m[1] / 1e6 / j.expect);
   else if ((m = line.match(/^\[download\] Downloading item (\d+) of (\d+)/))) { j.item = +m[1]; j.items = +m[2]; j.part = (j.item - 1) / j.items; $('#qn').textContent = `${j.item} / ${j.items}` }
-  else if ((m = line.match(/^\[download\]\s+([\d.]+)%/))) j.part = j.items ? (j.item - 1 + m[1] / 100) / j.items : m[1] / 100;
+  else if ((m = line.match(/^\[download\]\s+([\d.]+)%/))) j.part = Math.max(j.part || 0, j.items ? (j.item - 1 + m[1] / 100) / j.items : m[1] / 100); // vidéo puis son : on ne recule pas
+  else if (/^\[(Merger|ExtractAudio)\]/.test(line)) return setProg(-1);
+  else if (/has already been downloaded/.test(line)) { j.already = true; return }
   else if (j.prog != 'ffmpeg' && /^(# )?[A-Za-z]:\\/.test(line)) { j.out = line.replace(/^# /, ''); return } // chemin final imprimé par yt-dlp / gallery-dl
   else return;
   setProg((j.n + (j.part || 0)) / j.total);
@@ -933,33 +965,41 @@ $('#tgo').onclick = async () => {
   const label = ts.tool, def = ts.def, secId = S[ts.sec].id, src = ts.files[0], first = ts.def.url ? (ts.info.title || ts.info.url) : src.name;
   st.busy = true; setMood('focus'); q.classList.remove('empty'); stampEl.classList.remove('go');
   $('#qn').textContent = jobs.length > 1 && !ts.def.url ? `${jobs.length} fichiers` : first; $('#qa').textContent = label; $('#qe').textContent = '';
-  $('#tprog').hidden = false; $('#tgo').hidden = true; setProg(jobs.some(j => j.expect > 0) ? 0 : -1);
+  $('#tprog').hidden = false; $('#tgo').hidden = true; $('#tcancel').focus(); setProg(jobs.some(j => j.expect > 0) ? 0 : -1);
   say(`${label} lancé.`);
   let err = null, last = null;
   for (let n = 0; n < jobs.length && !err; n++) {
     const j = ts.job = { ...jobs[n], id: crypto.randomUUID(), n, total: jobs.length };
     if (!(j.expect > 0)) setProg(jobs.length > 1 ? n / jobs.length : -1);
-    try { await invoke('run_job', { id: j.id, prog: j.prog, args: j.args }); last = j }
+    try { await invoke('run_job', { id: j.id, prog: j.prog, args: j.args }); if (j.after) j.out = await j.after(); last = j }
     catch (x) {
       err = String(x);
+      if (j.trash) invoke('trash_files', { paths: [j.trash] }).catch(() => { });
       // pas de fichier cassé laissé à côté de l'original
       if (['ffmpeg', 'mutool', 'realesrgan-ncnn-vulkan'].includes(j.prog) && j.out && /\.[a-z0-9]{2,4}$/i.test(j.out)) invoke('remove_file', { path: j.out });
     }
   }
   ts.job = null; st.busy = false; $('#tprog').hidden = true;
   if (err) {
-    setMood('curious'); q.classList.add('empty'); $('#tgo').hidden = false;
+    setMood('curious'); q.classList.add('empty');
     if (ts.def == def) $('#terr').textContent = err == 'Annulé.' ? 'Tâche annulée.' : explain(err);
     toast(err == 'Annulé.' ? 'Tâche annulée' : '<b style="color:#F09595">Échec</b> ' + esc(label));
-    return renderTool();
+    renderTool();
+    if (ts.def == def && tv.classList.contains('open')) $('#tgo').focus();
+    return;
   }
   const out = last.out, after = out ? await invoke('file_size', { path: out }) : 0;
   const sz = src && after && jobs.length == 1 ? `${src.size} → ${size(after)}` + (src.bytes > after ? ` (−${Math.round((1 - after / src.bytes) * 100)} %)` : '') : after ? size(after) : '';
-  ts.last = out;
+  const same = ts.def == def; // si on est passé sur un autre outil, on ne touche pas à son écran
+  if (same) ts.last = out;
   void stampEl.offsetWidth; stampEl.classList.add('go'); setMood('proud'); setProg(1);
-  $('#qe').textContent = 'terminé'; $('#tout').textContent = sz ? `Terminé : ${sz}.` : 'Terminé.';
-  $('#tgo').hidden = false; $('#treveal').hidden = !out;
-  if (out && ['video', 'image'].includes(kindOf(out))) fileInfo(out).then(o => { if (o.thumb && ts.last == out) $('#tout').insertAdjacentHTML('afterbegin', `<img class="rth" src="${esc(o.thumb)}" alt="Aperçu du résultat">`) });
+  $('#qe').textContent = 'terminé';
+  const dup = last.already ? 'Ce fichier existait déjà dans Téléchargements : rien n\'a été retéléchargé.' : '';
+  if (same) {
+    $('#tout').textContent = dup || (sz ? `Terminé : ${sz}.` : 'Terminé.'); $('#tgo').hidden = false; $('#treveal').hidden = !out;
+    $('#tout').tabIndex = -1; ($('#treveal').hidden ? $('#tout') : $('#treveal')).focus();
+  } else renderTool();
+  if (same && out && ['video', 'image', 'pdf'].includes(kindOf(out))) fileInfo(out).then(o => { if (o.thumb && ts.last == out) $('#tout').insertAdjacentHTML('afterbegin', `<img class="rth" src="${esc(o.thumb)}" alt="Aperçu du résultat">`) });
   toast(`<b>✓ Terminé</b>${esc(out ? nameOf(out) : first)}`); say(`Terminé : ${label}.`);
   addRec({ n: out ? nameOf(out) : first, a: label.toLowerCase(), s: sz, out, sec: secId, t: label });
   setTimeout(() => { if (!st.busy) { setMood('curious'); q.classList.add('empty'); stampEl.classList.remove('go') } }, 3000);
@@ -969,10 +1009,14 @@ $('#treveal').onclick = () => ts.last && T.opener.revealItemInDir(ts.last);
 function explain(e) {
   if (/introuvable/.test(e)) return e;
   if (ts.def.url) return urlError(e);
+  if (/not divisible by 2|dimensions? .*(odd|even)/i.test(e)) return 'La largeur ou la hauteur de l\'image est un nombre impair, ce que ce format refuse. Choisis une taille paire.';
+  if (/channel layout/i.test(e)) return 'La disposition des canaux du son n\'est pas prise en charge (son multicanal particulier). Essaie un autre format de sortie.';
+  if (/Error (re)?initializing (the )?(filter|output)|Error while filtering|Filtergraph/i.test(e)) return 'Octool n\'a pas pu appliquer le réglage à ce fichier (taille, format d\'image ou son non compatible). Essaie d\'autres options.';
+  if (/Invalid argument/i.test(e)) return 'Un réglage n\'est pas accepté pour ce fichier ou ce format. Essaie d\'autres options.';
   if (/matches no streams/.test(e)) return 'Ce fichier n\'a pas la piste demandée.';
-  if (/codec not currently supported in container|Could not write header/.test(e)) return 'Ce format n\'accepte pas ces pistes telles quelles. Essaie la méthode « Compatible ».';
+  if (/codec not currently supported in container|Could not write header|incompatible with output codec|not supported in container/.test(e)) return 'Ce format n\'accepte pas ces pistes telles quelles. Essaie la méthode « Compatible ».';
   if (/Non-monotonous|Invalid data found/.test(e)) return 'Fichier illisible ou abîmé.';
-  if (/cannot authenticate password/i.test(e)) return 'Mot de passe incorrect.';
+  if (/cannot authenticate password|Incorrect passphrase/i.test(e)) return 'Mot de passe incorrect.';
   if (/passphrase|encrypted|password/i.test(e)) return 'Cette archive est protégée par un mot de passe.';
   return 'Le moteur a renvoyé une erreur :\n' + e.split('\n').slice(-3).join('\n');
 }
