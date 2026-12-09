@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod detour;
 mod send;
 
 use std::collections::HashMap;
@@ -73,6 +74,7 @@ fn engines_now() -> HashMap<String, bool> {
         .chain(["realesrgan-ncnn-vulkan", "video2x"].map(|e| (e.to_string(), ENG_DIR.get().is_some_and(|d| d.join(format!("{e}.exe")).exists()))))
         // modèles de langue de l'OCR (lus par mutool)
         .chain(["fra", "eng"].map(|l| (format!("ocr-{l}"), ENG_DIR.get().is_some_and(|d| d.join(format!("{l}.traineddata")).exists()))))
+        .chain(std::iter::once(("detourage".to_string(), ENG_DIR.get().is_some_and(|d| d.join(detour::MODEL).exists()))))
         .collect()
 }
 
@@ -206,6 +208,13 @@ async fn run_job(app: AppHandle, id: String, prog: String, args: Vec<String>, ke
     tauri::async_runtime::spawn_blocking(move || run(app, id, prog, args, keep_stdin.unwrap_or(false))).await.map_err(|e| e.to_string())?
 }
 
+/// Détourage d'une image (inférence dans Octool même, voir detour.rs).
+#[tauri::command]
+async fn detour(input: String, output: String, bg: Option<String>) -> Result<(), String> {
+    let dir = ENG_DIR.get().cloned().ok_or("Dossier des moteurs introuvable.")?;
+    tauri::async_runtime::spawn_blocking(move || detour::run(&dir, &input, &output, bg.as_deref())).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn cancel_job(jobs: State<Jobs>, id: String) {
     if let Some(pid) = jobs.0.lock().unwrap().remove(&id) {
@@ -292,7 +301,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, stop_job, capture_err, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, hoist_dir, engines_dir, remove_file, move_file, send::send_start, send::send_stop, send::qr_svg])
+        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, stop_job, capture_err, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, hoist_dir, engines_dir, remove_file, move_file, detour, send::send_start, send::send_stop, send::qr_svg])
         .run(tauri::generate_context!())
         .expect("Octool n'a pas pu démarrer");
 }
