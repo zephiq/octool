@@ -65,6 +65,8 @@ fn engines_now() -> HashMap<String, bool> {
             "realesrgan-ncnn-vulkan".to_string(),
             ENG_DIR.get().is_some_and(|d| d.join("realesrgan-ncnn-vulkan.exe").exists()),
         )))
+        // modèles de langue de l'OCR (lus par mutool)
+        .chain(["fra", "eng"].map(|l| (format!("ocr-{l}"), ENG_DIR.get().is_some_and(|d| d.join(format!("{l}.traineddata")).exists()))))
         .collect()
 }
 
