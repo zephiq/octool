@@ -426,38 +426,34 @@ const D = {
       return { ...FF(['-i', f.path, ...flatten(f, ext), ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
     })),
   },
-  'image:Redimensionner': {
-    accept: ['image'], multi: true, desc: 'Change la taille d\'une ou plusieurs images, sans les déformer.',
+  'image:Ajuster': {
+    accept: ['image'], multi: true, desc: 'Tourne, retourne en miroir et/ou change la taille d\'une ou plusieurs images, en une seule passe.',
+    check: c => c.v.rot == 'none' && c.v.mode == 'Inchangée' ? 'Choisis une rotation ou une nouvelle taille' : '',
     note: c => {
       const f = c.f; if (!f?.w) return '';
-      const w = c.v.mode == 'Largeur' ? parseInt(c.v.w) : Math.round(f.w * parseInt(c.v.pct) / 100);
-      if (!(w > 0)) return '';
-      const h = Math.round(f.h * w / f.w), many = c.files.length > 1 ? ' (pour la première image)' : '';
-      return `${f.w}×${f.h} → ${w}×${h}${many}` + (w > f.w ? '. Attention : agrandir une image la rend floue.' : '.');
+      const sw = c.v.rot == 'right' || c.v.rot == 'left', W = sw ? f.h : f.w, H = sw ? f.w : f.h; // 90° : largeur et hauteur s'inversent
+      const w = c.v.mode == 'Inchangée' ? W : c.v.mode == 'Largeur' ? parseInt(c.v.w) : Math.round(W * parseInt(c.v.pct) / 100);
+      if (!(w > 0) || (w == f.w && W == f.w && H == f.h)) return '';
+      const h = Math.round(H * w / W), many = c.files.length > 1 ? ' (pour la première image)' : '';
+      return `${f.w}×${f.h} → ${w}×${h}${many}` + (w > W ? '. Attention : agrandir une image la rend floue.' : '.');
     },
-    fields: [{ k: 'mode', label: 'Méthode', type: 'seg', opts: ['Largeur', 'Pourcentage'], def: 'Largeur' },
+    fields: [{ k: 'rot', label: 'Rotation', type: 'seg', def: 'none', opts: [['none', 'Aucune'], ['right', '90° à droite ↻'], ['left', '90° à gauche ↺'], ['180', '180°'], ['mh', 'Miroir horizontal'], ['mv', 'Miroir vertical']] },
+    { k: 'mode', label: 'Taille', type: 'seg', opts: ['Inchangée', 'Largeur', 'Pourcentage'], def: 'Inchangée' },
     { k: 'w', label: 'Largeur (px)', type: 'text', def: f => f?.w ? String(Math.min(1280, Math.round(f.w / 2))) : '1280', show: v => v.mode == 'Largeur' },
     { k: 'pct', label: 'Taille', type: 'seg', opts: ['25 %', '50 %', '75 %'], def: '50 %', show: v => v.mode == 'Pourcentage' }],
     build: (files, v) => {
       const w = parseInt(v.w);
       if (v.mode == 'Largeur' && !(w > 0 && w < 20000)) throw 'Indique une largeur en pixels, par exemple 1280.';
-      const sc = v.mode == 'Largeur' ? `scale=${w}:-2` : `scale=trunc(iw*${parseInt(v.pct) / 100}/2)*2:-2`;
+      const rot = { right: 'transpose=1', left: 'transpose=2', 180: 'transpose=1,transpose=1', mh: 'hflip', mv: 'vflip' }[v.rot];
+      const sc = v.mode == 'Largeur' ? `scale=${w}:-2` : v.mode == 'Pourcentage' ? `scale=trunc(iw*${parseInt(v.pct) / 100}/2)*2:-2` : '';
+      const vf = [rot, sc].filter(Boolean).join(','); // rotation d'abord, puis taille
+      if (!vf) throw 'Choisis une rotation ou une nouvelle taille';
       return Promise.all(files.map(async f => {
         const ext = ['heic', 'avif'].includes(extOf(f.name)) ? 'jpg' : extOf(f.name), q = ext == 'jpg' || ext == 'jpeg' ? ['-q:v', '2'] : ext == 'webp' ? ['-quality', '90'] : [];
-        const out = await outPath(f, v.mode == 'Largeur' ? `${w}px` : v.pct.replace(' ', ''), ext);
-        return { ...FF(['-i', f.path, '-vf', sc, ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
+        const out = await outPath(f, 'ajusté', ext);
+        return { ...FF(['-i', f.path, '-vf', vf, ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
       }));
     },
-  },
-  'image:Pivoter': {
-    accept: ['image'], multi: true, desc: 'Tourne une ou plusieurs images, ou les retourne en miroir.',
-    fields: [{ k: 'rot', label: 'Action', type: 'seg', def: 'right', opts: [['right', '90° à droite ↻'], ['left', '90° à gauche ↺'], ['180', '180°'], ['mh', 'Miroir horizontal'], ['mv', 'Miroir vertical']] }],
-    build: (files, v) => Promise.all(files.map(async f => {
-      const vf = { right: 'transpose=1', left: 'transpose=2', 180: 'transpose=1,transpose=1', mh: 'hflip', mv: 'vflip' }[v.rot];
-      const ext = ['heic', 'avif'].includes(extOf(f.name)) ? 'jpg' : extOf(f.name), q = ext == 'jpg' || ext == 'jpeg' ? ['-q:v', '2'] : ext == 'webp' ? ['-quality', '90'] : [];
-      const out = await outPath(f, 'pivoté', ext);
-      return { ...FF(['-i', f.path, '-vf', vf, ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
-    })),
   },
   'image:Détourage': {
     accept: ['image'], multi: true, raw: true, desc: 'Retire le fond d\'une ou plusieurs images grâce à une IA qui tourne sur ton PC. Le résultat est un PNG posé à côté de l\'original. Le modèle (≈ 170 Mo) est téléchargé au premier usage.',
@@ -1146,11 +1142,11 @@ const NEXT = {
   'video:Convertir': ['video:Couper', 'video:Compresser'], 'video:Couper': ['video:Compresser', 'video:Vers GIF', 'video:Convertir'],
   'video:Fusionner': ['video:Couper', 'video:Compresser'], 'video:Éditer': ['video:Upscale IA', 'video:Compresser'],
   'video:Sous-titres': ['video:Compresser'], 'video:Vers GIF': ['image:Compresser'],
-  'video:Extraire une image': ['image:Détourage', 'image:Upscale IA', 'image:Redimensionner'],
+  'video:Extraire une image': ['image:Détourage', 'image:Upscale IA', 'image:Ajuster'],
   'video:Upscale IA': ['video:Compresser'], 'video:60 FPS': ['video:Upscale IA', 'video:Compresser'],
-  'image:Pivoter': ['image:Détourage', 'image:Redimensionner', 'image:Compresser'], 'image:Détourage': ['image:Redimensionner', 'image:Compresser'],
-  'image:Upscale IA': ['image:Redimensionner', 'image:Compresser'], 'image:Redimensionner': ['image:Compresser', 'pdf:PDF ↔ images'],
-  'image:Convertir': ['image:Redimensionner', 'image:Compresser'], 'image:Compresser': ['pdf:PDF ↔ images'],
+  'image:Ajuster': ['image:Détourage', 'image:Compresser', 'pdf:PDF ↔ images'], 'image:Détourage': ['image:Ajuster', 'image:Compresser'],
+  'image:Upscale IA': ['image:Ajuster', 'image:Compresser'],
+  'image:Convertir': ['image:Ajuster', 'image:Compresser'], 'image:Compresser': ['pdf:PDF ↔ images'],
   'audio:Enregistrer': ['audio:Réduire le bruit', 'audio:Couper', 'audio:Volume'], 'audio:Couper': ['audio:Volume', 'audio:Fusionner', 'audio:Convertir'],
   'audio:Réduire le bruit': ['audio:Égaliseur', 'audio:Volume'], 'audio:Égaliseur': ['audio:Volume', 'audio:Convertir'],
   'audio:Volume': ['audio:Convertir'], 'audio:Fusionner': ['audio:Volume'], 'audio:Convertir': ['audio:Couper'],
