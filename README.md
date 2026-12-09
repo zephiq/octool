@@ -2,98 +2,102 @@
 
 <img src="docs/captures/banniere.svg" alt="Octool" width="100%">
 
-### Dépose un fichier. Octool comprend ce que c'est et te propose les bons outils.
+Boîte à outils de bureau pour Windows : vidéo, audio, images, PDF, archives, téléchargement de liens et envoi de fichiers vers un téléphone. Gratuite et open source. Tous les traitements se font sur votre PC.
 
-![Licence MIT](https://img.shields.io/badge/licence-MIT-d4351c)
-![Windows](https://img.shields.io/badge/plateforme-Windows-17140f)
-![Hors ligne](https://img.shields.io/badge/100%25-hors%20ligne-17140f)
-![Version](https://img.shields.io/badge/version-1.0.0-d4351c)
+[![Licence MIT](https://img.shields.io/badge/licence-MIT-d4351c)](LICENSE)
+[![Version](https://img.shields.io/github/v/release/zephiq/octool?label=version&color=17140f)](https://github.com/zephiq/octool/releases/latest)
+![Windows 10 et 11](https://img.shields.io/badge/Windows-10%20%7C%2011-17140f)
 
-[Télécharger](../../releases) · [Fonctions](#-ce-quoctool-fait) · [Installation](#-installation) · [FAQ](#-questions-fréquentes)
+**[Télécharger Octool](https://github.com/zephiq/octool/releases/latest)**
 
-<br>
-
-<img src="docs/captures/home.png" alt="L'accueil d'Octool : une pieuvre dont chaque tentacule mène à une section" width="85%">
+<img src="docs/captures/home.png" alt="Accueil d'Octool après le dépôt d'une vidéo : seules les sections compatibles restent actives" width="85%">
 
 </div>
 
-<br>
+## Principe
 
-## 🐙 Une pieuvre, sept tentacules
+Déposez un fichier ou collez un lien. Octool l'analyse (type, durée, résolution, pistes audio, pages, protection…) et n'affiche que les outils et les options qui s'y appliquent. Le résultat est enregistré à côté du fichier d'origine, qui n'est jamais modifié.
 
-Octool est une boîte à outils de bureau pour Windows. Elle est **gratuite**, **open source** et fonctionne **100 % hors ligne**.
+## Fonctions
 
-Au centre, une pieuvre d'encre. Chaque tentacule mène à une section : **Vidéo, Audio, Images, Archives, Téléchargement, PDF, Envoyer**. Tu déposes un fichier, les tentacules qui ne servent à rien s'effacent et il ne reste que les bons choix.
+- **Vidéo** : convertir, compresser, couper, fusionner, éditer (vitesse, rotation, miroir), sous-titres (extraire ou incruster), créer un GIF, extraire une image, agrandir ×2 ou ×4 et passer à 60 images par seconde par IA.
+- **Audio** : convertir, couper, fusionner, enregistrer au micro, améliorer le son en une passe (bruit de fond, graves et aigus, volume).
+- **Images** : convertir (dont HEIC et AVIF), compresser, ajuster (rotation, miroir, taille), retirer l'arrière-plan et agrandir ×4 par IA.
+- **PDF** : fusionner, découper en choisissant les pages, compresser, reconnaissance de texte (OCR) pour rendre un scan cherchable, signer, protéger par mot de passe, filigrane, conversion PDF ↔ images.
+- **Archives** : extraire (ZIP, 7Z, RAR, TAR, y compris protégées par mot de passe) et créer (ZIP, TAR).
+- **Téléchargement** : vidéo, audio ou photos à partir d'un lien, avec choix du format, de la qualité et taille estimée.
+- **Envoyer** : échange de fichiers entre le PC et un téléphone sur le même Wi-Fi, par QR code, sans application à installer.
 
-## ✨ Ce qu'Octool fait
+Pour tous les outils :
 
-| | |
-|---|---|
-| 🔍 **Il analyse d'abord** | Dépose un fichier ou colle un lien : Octool regarde ce qu'il contient et ne propose que les options qui ont du sens. |
-| 🎬 **Vidéo** | Compresser, couper, convertir, fusionner, éditer, sous-titres, créer un GIF, extraire une image, agrandir ×2/×4 et passer en 60 images par seconde par IA. |
-| 🎧 **Audio** | Convertir, couper, fusionner, enregistrer au micro, et améliorer le son en une passe (bruit de fond, graves et aigus, volume). |
-| 🖼️ **Images** | Convertir, compresser, ajuster (pivoter, miroir, taille), retirer le fond et agrandir ×4 par IA. |
-| 📦 **Archives** | Créer et extraire, y compris les archives protégées par mot de passe. |
-| ⬇️ **Téléchargement** | Colle un lien, choisis le format (vidéo ou audio) et la qualité, avec la taille estimée. |
-| 📤 **Envoyer** | Échange des fichiers entre ton PC et ton téléphone sur le même Wi-Fi : le téléphone scanne un QR code, sans app à installer. Crée aussi des QR codes. |
-| 📄 **PDF** | Fusionner, découper (en cliquant sur les pages), compresser, rendre un scan cherchable (OCR), protéger par mot de passe, filigrane, poser sa signature où tu veux, convertir en images (et l'inverse). |
-| 👁️ **Aperçu et enchaînement** | Regarde une image, une vidéo, un son ou un PDF en plein écran, compare avant et après, puis continue avec le résultat dans un autre outil sans le redéposer. |
-| 🗑️ **Récents et corbeille** | Retrouve tes travaux, restaure-les, ou envoie les fichiers créés à la Corbeille de Windows. Tes fichiers d'origine ne sont jamais touchés. |
-| ⌨️ **Clavier complet** | Flèches, Entrée, Échap et `Ctrl K` pour chercher un outil : aucune souris nécessaire. |
-
-## 📸 Aperçus
+- aperçu plein écran des images, vidéos, sons et PDF, avec comparaison avant / après ;
+- enchaînement : le résultat d'un outil peut être repris directement par un autre, sans le redéposer ;
+- historique des travaux récents et envoi des fichiers créés à la Corbeille de Windows ;
+- utilisation complète au clavier, recherche d'outil avec `Ctrl K`.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/captures/section.png" alt="La section Vidéo"><br><sub><b>Une section</b> : les outils d'un coup d'œil, avec le fil d'Ariane.</sub></td>
-<td width="50%"><img src="docs/captures/compress.png" alt="Compresser une vidéo"><br><sub><b>Compresser</b> : choisis un préréglage, Octool règle le reste.</sub></td>
+<td width="50%"><img src="docs/captures/section.png" alt="La section Vidéo"></td>
+<td width="50%"><img src="docs/captures/compress.png" alt="L'outil Compresser"></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/captures/cut.png" alt="Couper une vidéo"><br><sub><b>Couper</b> : garde seulement le passage qui t'intéresse.</sub></td>
-<td width="50%"><img src="docs/captures/bin.png" alt="La corbeille d'Octool"><br><sub><b>Corbeille</b> : restaure, oublie ou supprime les fichiers créés.</sub></td>
+<td width="50%"><img src="docs/captures/cut.png" alt="L'outil Couper, avec le lecteur"></td>
+<td width="50%"><img src="docs/captures/enchainement.png" alt="Résultat d'un outil, avec les outils proposés pour continuer"></td>
 </tr>
 </table>
 
-## 💾 Installation
+## Installation
 
-1. Va dans les [**Releases**](../../releases) et télécharge `Octool_x64-setup.exe`.
-2. Lance l'installateur.
-3. Au **premier lancement**, Octool télécharge ses moteurs (environ **250 Mo**), une seule fois.
-4. C'est fini : ensuite tout fonctionne **hors ligne**, sauf le téléchargement de liens, qui a bien sûr besoin d'Internet.
+1. Téléchargez `Octool_1.0.0_x64-setup.exe` depuis la [page des versions](https://github.com/zephiq/octool/releases/latest) (environ 6 Mo).
+2. Lancez-le. L'installation se fait pour l'utilisateur courant et ne demande pas de droits administrateur.
+3. Au premier lancement, Octool propose de télécharger ses moteurs (environ 250 Mo, une seule fois).
 
-Les outils d'IA (agrandissement, 60 images par seconde, détourage, OCR) téléchargent leur modèle **la première fois que tu les utilises**, de 4 à 190 Mo selon l'outil. Octool te prévient avant.
+L'installateur n'est pas signé numériquement. Windows SmartScreen peut afficher « Windows a protégé votre ordinateur » : choisissez **Informations complémentaires**, puis **Exécuter quand même**. L'empreinte SHA-256 de chaque installateur est indiquée dans les notes de version.
 
-**Windows SmartScreen** peut afficher « Windows a protégé votre ordinateur ». C'est normal : le setup n'est pas signé. Clique sur **Informations complémentaires**, puis sur **Exécuter quand même**.
+### Configuration requise
 
-## 🔒 Vie privée
+- Windows 10 ou 11, 64 bits.
+- Environ 300 Mo d'espace disque pour l'application et ses moteurs, plus de 4 à 190 Mo par outil d'IA utilisé.
+- Pour l'agrandissement et les 60 images par seconde : une carte graphique compatible Vulkan (la plupart des cartes de moins de dix ans). Le retrait d'arrière-plan et l'OCR fonctionnent sur le processeur.
 
-- Tes fichiers restent sur ton PC : rien n'est envoyé nulle part.
-- Pas de compte, pas de publicité, pas de suivi.
-- Les seuls accès à Internet sont le téléchargement des moteurs et des modèles d'IA (une fois), et les liens que tu colles toi-même.
-- L'IA tourne sur ton PC : tes images, vidéos et PDF ne partent sur aucun serveur.
-- **Envoyer** reste sur ton Wi-Fi : le lien contient une clé secrète et le partage s'arrête tout seul après 15 minutes sans activité.
+### Connexion à Internet
 
-## ❓ Questions fréquentes
+Internet n'est nécessaire que dans trois cas :
 
-**Octool est-il vraiment gratuit ?**
-Oui, et il le restera. Le code est sous licence MIT.
+- le premier lancement, pour télécharger les moteurs ;
+- la première utilisation d'un outil d'IA, pour télécharger son modèle (Octool indique la taille avant) ;
+- le téléchargement d'un lien.
 
-**Faut-il Internet ?**
-Seulement au premier lancement (moteurs), à la première utilisation d'un outil d'IA (son modèle) et pour télécharger un lien. Le reste marche sans connexion.
+Les moteurs et les modèles sont récupérés depuis leurs sources officielles ; la liste figure dans [THIRD-PARTY.md](THIRD-PARTY.md).
 
-**Mes fichiers d'origine sont-ils modifiés ?**
-Jamais. Octool crée un nouveau fichier à côté de l'original. Tu peux le renvoyer à la Corbeille depuis l'app.
+### Désinstallation
 
-**Et Mac ou Linux ?**
-Pour l'instant, Octool ne vise que Windows.
+Désinstallez Octool depuis **Paramètres > Applications**. Les moteurs et les modèles téléchargés restent dans `%LOCALAPPDATA%\app.octool.desktop` : supprimez ce dossier pour tout retirer. Les fichiers que vous avez créés avec Octool ne sont pas touchés.
 
-**Faut-il une carte graphique pour l'IA ?**
-L'agrandissement et les 60 images par seconde utilisent la carte graphique (Vulkan) : ils marchent sur la plupart des PC récents, plus ou moins vite. Le détourage et l'OCR tournent sur le processeur.
+## Confidentialité
 
-## 🤝 Contribuer
+- Aucun fichier n'est envoyé sur un serveur : l'IA, l'OCR et tous les traitements s'exécutent sur le PC.
+- Pas de compte, pas de publicité, pas de statistiques d'utilisation.
+- **Envoyer** fonctionne uniquement sur le réseau local. L'adresse contient une clé aléatoire, et le partage s'arrête seul après 15 minutes sans activité.
 
-Une idée, un bug, un outil qui manque ? Ouvre une [issue](../../issues). Les contributions sont les bienvenues : le code de l'application est dans le dossier [`octool/`](octool) et les maquettes de design dans [`design/`](design).
+## Compiler depuis les sources
 
-## 📜 Licence
+Prérequis : [Node.js](https://nodejs.org) 18 ou plus, [Rust](https://rustup.rs) stable, et les outils de compilation C++ de Visual Studio (charge de travail « Développement desktop en C++ »).
 
-MIT, voir [LICENSE](LICENSE).
+```powershell
+git clone https://github.com/zephiq/octool.git
+cd octool/octool
+npm install
+npx tauri dev                    # lancer en mode développement
+npx tauri build --bundles nsis   # produire l'installateur
+```
+
+L'interface se trouve dans `octool/src` (HTML et JavaScript sans framework), le code natif dans `octool/src-tauri/src` (Rust). Le dossier `design/` contient les maquettes de l'interface.
+
+## Contribuer
+
+Les signalements de bugs et les propositions sont les bienvenus dans les [issues](https://github.com/zephiq/octool/issues). Pour un bug, indiquez la version d'Octool, l'outil utilisé et le type de fichier. Les changements de chaque version sont décrits dans [CHANGELOG.md](CHANGELOG.md).
+
+## Licence
+
+Le code d'Octool est publié sous licence [MIT](LICENSE). Les moteurs téléchargés au premier lancement et les polices intégrées gardent leur propre licence : voir [THIRD-PARTY.md](THIRD-PARTY.md).

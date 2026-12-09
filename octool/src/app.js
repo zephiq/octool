@@ -181,7 +181,7 @@ const D = {
   'video:Compresser': {
     accept: ['video'], desc: 'Rend la vidéo plus légère. Choisis un préréglage, Octool règle le reste.',
     fields: [
-      { k: 'preset', label: 'Préréglage', type: 'cards', def: 'rapide', opts: [['rapide', 'Rapide', 'Bon compromis, encodage rapide (H.264)'], ['equilibre', 'Équilibré', 'Environ 2× plus léger, un peu plus lent (H.265)'], ['taille', 'Taille précise', 'Vise un poids exact : Discord, WhatsApp, e-mail'], ['max', 'Qualité max', 'Presque aucune perte visible']] },
+      { k: 'preset', label: 'Préréglage', type: 'cards', def: 'rapide', opts: [['rapide', 'Rapide', 'Bon compromis, encodage rapide (H.264)'], ['equilibre', 'Équilibré', 'Environ 2× plus léger, un peu plus lent (H.265)'], ['taille', 'Taille précise', 'Vise un poids exact, par exemple pour un e-mail ou une messagerie'], ['max', 'Qualité max', 'Presque aucune perte visible']] },
       { k: 'mb', label: 'Taille visée (Mo)', type: 'text', def: '25', show: v => v.preset == 'taille', hint: c => c.f?.dur ? `La vidéo fait ${c.f.size}. Minimum possible : ${Math.ceil(228 * c.f.dur / 8192)} Mo.` : '' },
       // on ne propose que des résolutions plus petites que l'originale
       { k: 'res', label: 'Résolution', type: 'seg', def: 'Originale', opts: c => [['Originale', c.f?.h ? `Originale (${c.f.h}p)` : 'Originale'], ...[1080, 720, 480].filter(h => !c.f?.h || h < c.f.h).map(h => h + 'p')] },
@@ -1156,7 +1156,7 @@ function showNext(key, outs) {
   ts.outs = outs; if (!outs.length) return;
   Promise.all(outs.map(fileInfo)).then(infos => {
     if (ts.outs != outs) return;
-    const nx = nextTools(key, infos), lbl = k => k.startsWith(key.split(':')[0] + ':') ? k.split(':')[1] : `${S[idx(k.split(':')[0])].n} · ${k.split(':')[1]}`;
+    const nx = nextTools(key, infos), lbl = k => k.startsWith(key.split(':')[0] + ':') || k.split(':')[1].includes(S[idx(k.split(':')[0])].n) ? k.split(':')[1] : `${S[idx(k.split(':')[0])].n} · ${k.split(':')[1]}`;
     $('#tout').insertAdjacentHTML('beforeend', `<span class="tnext">${VIEW.includes(infos[0].kind) ? '<button class="link" data-vout="1">Voir le résultat</button>' : ''}`
       + `<small>Continuer avec ${outs.length > 1 ? `ces ${outs.length} fichiers` : 'ce fichier'} :</small>${nx.map(k => `<button class="seg" data-next="${esc(k)}">${esc(lbl(k))}</button>`).join('')}<button class="seg" id="tother">Autre outil…</button>`
       + (st.inter.length ? `<button class="link" id="tinter">Mettre à la corbeille ${st.inter.length > 1 ? `les ${st.inter.length} étapes intermédiaires` : 'l\'étape intermédiaire'}</button>` : '') + '</span>');

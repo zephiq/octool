@@ -162,7 +162,7 @@ kbd{font:600 11px 'JetBrains Mono',monospace;border:1px solid rgba(27,26,34,.35)
 .place>img{display:block;width:100%;background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.16)}
 .place .sig{position:absolute;transform:translate(-50%,-50%);outline:1.5px dashed var(--ink);pointer-events:none}
 .place .sig.box{aspect-ratio:3/1;background:rgba(27,26,34,.14)}
-#toast{position:absolute;left:50%;bottom:18px;z-index:7;transform:translate(-50%,140%);background:var(--ink);color:var(--washi);padding:10px 18px;border-radius:4px;font-size:14px;transition:transform .6s cubic-bezier(.3,1.1,.5,1)}
+#toast{position:absolute;left:50%;bottom:18px;z-index:7;transform:translate(-50%,calc(100% + 30px));background:var(--ink);color:var(--washi);padding:10px 18px;border-radius:4px;font-size:14px;transition:transform .6s cubic-bezier(.3,1.1,.5,1)}
 #toast b{color:var(--jade);margin-right:6px}
 #toast.show{transform:translate(-50%,0)}
 
@@ -203,7 +203,7 @@ aside{padding:30px 30px 18px;display:flex;flex-direction:column;gap:34px;min-hei
 /* actions revealed on hover or keyboard focus only */
 .ra{display:flex;gap:14px;font-size:12.5px;max-height:0;overflow:hidden;opacity:0;transition:opacity .4s,max-height .4s}
 #rec li:hover .ra,#rec li:focus-within .ra{max-height:30px;opacity:1}
-.foot{margin-top:auto;display:flex;gap:10px;align-items:center;font-size:12.5px;color:var(--ink2)}
+.foot{margin-top:auto;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12.5px;color:var(--ink2)}.foot>span{white-space:nowrap}
 .off{color:var(--ink2);font-size:12px}
 .off::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--jade);margin-right:6px}
 #win{width:100vw;height:100vh;border-radius:0;transform:none;box-shadow:none}

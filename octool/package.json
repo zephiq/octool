@@ -1,7 +1,9 @@
 {
   "name": "octool",
-  "private": true,
   "version": "1.0.0",
+  "description": "Boîte à outils de bureau pour Windows : vidéo, audio, images, PDF, archives, téléchargement et envoi de fichiers.",
+  "license": "MIT",
+  "private": true,
   "scripts": {
     "dev": "tauri dev",
     "icons": "tauri icon src-tauri/icons/source.png"
