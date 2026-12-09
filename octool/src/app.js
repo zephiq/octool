@@ -117,6 +117,13 @@ const ACODEC = {
 const audioOut = f => ACODEC[extOf(f.name)] || [];
 // filtres audio sur une vidéo : on garde l'image telle quelle
 const keepVideo = f => f.kind == 'video' ? ['-map', '0:v?', '-map', '0:a', '-c:v', 'copy', ...(extOf(f.name) == 'webm' ? ACODEC.opus : AAC)] : audioOut(f);
+// filtres actifs de « Améliorer le son », dans l'ordre fixe : bruit, graves/aigus, volume
+const afChain = v => [
+  v.noise in { Léger: 1, Moyen: 1, Fort: 1 } && `afftdn=nr=${{ Léger: 10, Moyen: 20, Fort: 30 }[v.noise]}:nf=-25`,
+  +v.bass && `bass=g=${v.bass}`, +v.treble && `treble=g=${v.treble}`,
+  v.vol == 'Normaliser' && 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000',
+  v.vol == 'Ajuster' && +v.gain && `volume=${v.gain}dB${v.gain > 0 ? ',alimiter=limit=0.97' : ''}`,
+].filter(Boolean);
 const one = fn => async (files, v) => [await fn(files[0], v)];
 const needSound = c => { const x = c.files.find(f => f.kind == 'video' && f.audio === 0); return x ? (c.files.length > 1 ? `« ${x.name} » n'a pas de son : retire-la de la liste.` : 'Cette vidéo n\'a pas de son : rien à traiter.') : '' };
 // image avec transparence vers un format qui n'en a pas : on pose l'image sur du blanc
@@ -345,37 +352,20 @@ const D = {
       return [{ ...FF([...files.flatMap(f => ['-i', f.path]), '-filter_complex', fc, '-map', '[a]', ...audioOut(files[0]), out]), out, expect: files.reduce((a, f) => a + (f.dur || 0), 0) }];
     },
   },
-  'audio:Réduire le bruit': {
-    accept: ['audio', 'video'], multi: true, desc: 'Atténue le souffle et les bruits de fond.', check: needSound,
-    fields: [{ k: 'lvl', label: 'Intensité', type: 'seg', opts: ['Léger', 'Moyen', 'Fort'], def: 'Moyen' }],
+  'audio:Améliorer le son': {
+    accept: ['audio', 'video'], multi: true, desc: 'Nettoie et règle le son en une fois : réduit le souffle, ajuste les graves et les aigus, uniformise ou change le volume. Ne règle que ce qui t\'intéresse.',
+    note: () => 'Tout est fait en une seule passe : le son n\'est réencodé qu\'une fois, donc sans perte de qualité supplémentaire.',
+    check: needSound, // « Choisis au moins un réglage » est levé dans build : un check bloquant masquerait les champs
+    fields: [{ k: 'noise', label: 'Bruit de fond', type: 'seg', opts: ['Non', 'Léger', 'Moyen', 'Fort'], def: 'Non', hint: () => 'Atténue le souffle et les bruits de fond.' },
+    { k: 'bass', label: 'Graves (dB)', type: 'range', min: -12, max: 12, def: 0 }, { k: 'treble', label: 'Aigus (dB)', type: 'range', min: -12, max: 12, def: 0 },
+    { k: 'vol', label: 'Volume', type: 'seg', opts: ['Inchangé', 'Normaliser', 'Ajuster'], def: 'Inchangé', hint: () => 'Normaliser : volume régulier au niveau standard (−16 LUFS).' },
+    { k: 'gain', label: 'Gain (dB)', type: 'range', min: -20, max: 20, def: 6, show: v => v.vol == 'Ajuster' }],
     build: (files, v) => Promise.all(files.map(async f => {
-      const nr = { Léger: 10, Moyen: 20, Fort: 30 }[v.lvl], out = await outPath(f, 'débruité', extOf(f.name));
-      return { ...FF(['-i', f.path, '-af', `afftdn=nr=${nr}:nf=-25`, ...keepVideo(f), out]), out, expect: f.dur };
+      const af = afChain(v).join(',');
+      if (!af) throw 'Choisis au moins un réglage';
+      const out = await outPath(f, 'amélioré', extOf(f.name));
+      return { ...FF(['-i', f.path, '-af', af, ...keepVideo(f), out]), out, expect: f.dur };
     })),
-  },
-  'audio:Égaliseur': {
-    accept: ['audio', 'video'], multi: true, desc: 'Renforce ou adoucit les graves et les aigus.', check: needSound,
-    fields: [{ k: 'bass', label: 'Graves (dB)', type: 'range', min: -12, max: 12, def: 0 }, { k: 'treble', label: 'Aigus (dB)', type: 'range', min: -12, max: 12, def: 0 }],
-    build: (files, v) => {
-      if (+v.bass == 0 && +v.treble == 0) throw 'Déplace au moins un curseur.';
-      return Promise.all(files.map(async f => {
-        const out = await outPath(f, 'égalisé', extOf(f.name));
-        return { ...FF(['-i', f.path, '-af', `bass=g=${v.bass},treble=g=${v.treble}`, ...keepVideo(f), out]), out, expect: f.dur };
-      }));
-    },
-  },
-  'audio:Volume': {
-    accept: ['audio', 'video'], multi: true, desc: 'Uniformise ou change le volume d\'un ou plusieurs fichiers.', check: needSound,
-    fields: [{ k: 'mode', label: 'Action', type: 'cards', def: 'norm', opts: [['norm', 'Normaliser', 'Volume régulier au niveau standard (−16 LUFS)'], ['gain', 'Ajuster', 'Monter ou baisser de quelques décibels']] },
-    { k: 'gain', label: 'Gain (dB)', type: 'range', min: -20, max: 20, def: 6, show: v => v.mode == 'gain' }],
-    build: async (files, v) => {
-      if (v.mode != 'norm' && !+v.gain) throw 'Déplace le curseur pour changer le volume.';
-      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000' : `volume=${v.gain}dB${v.gain > 0 ? ',alimiter=limit=0.97' : ''}`;
-      return Promise.all(files.map(async f => {
-        const out = await outPath(f, 'volume', extOf(f.name));
-        return { ...FF(['-i', f.path, '-af', af, ...keepVideo(f), out]), out, expect: f.dur };
-      }));
-    },
   },
   // Micro : ffmpeg écoute via dshow. « Annuler » devient « Arrêter » : stop_job écrit « q » sur l'entrée de ffmpeg,
   // qui ferme alors proprement le fichier (un taskkill laisserait un WAV sans taille ou un MP3 tronqué).
@@ -1147,9 +1137,8 @@ const NEXT = {
   'image:Ajuster': ['image:Détourage', 'image:Compresser', 'pdf:PDF ↔ images'], 'image:Détourage': ['image:Ajuster', 'image:Compresser'],
   'image:Upscale IA': ['image:Ajuster', 'image:Compresser'],
   'image:Convertir': ['image:Ajuster', 'image:Compresser'], 'image:Compresser': ['pdf:PDF ↔ images'],
-  'audio:Enregistrer': ['audio:Réduire le bruit', 'audio:Couper', 'audio:Volume'], 'audio:Couper': ['audio:Volume', 'audio:Fusionner', 'audio:Convertir'],
-  'audio:Réduire le bruit': ['audio:Égaliseur', 'audio:Volume'], 'audio:Égaliseur': ['audio:Volume', 'audio:Convertir'],
-  'audio:Volume': ['audio:Convertir'], 'audio:Fusionner': ['audio:Volume'], 'audio:Convertir': ['audio:Couper'],
+  'audio:Enregistrer': ['audio:Améliorer le son', 'audio:Couper'], 'audio:Couper': ['audio:Améliorer le son', 'audio:Fusionner', 'audio:Convertir'],
+  'audio:Améliorer le son': ['audio:Couper', 'audio:Convertir'], 'audio:Fusionner': ['audio:Améliorer le son'], 'audio:Convertir': ['audio:Couper'],
   'pdf:Fusionner': ['pdf:Filigrane', 'pdf:Compresser', 'pdf:Protéger'], 'pdf:Découper': ['pdf:Signer', 'pdf:Compresser', 'pdf:Protéger'],
   'pdf:OCR': ['pdf:Signer', 'pdf:Protéger'], 'pdf:Filigrane': ['pdf:Signer', 'pdf:Protéger'], 'pdf:Signer': ['pdf:Compresser', 'pdf:Protéger'],
   'pdf:Compresser': ['pdf:Protéger'], 'pdf:PDF ↔ images': ['pdf:OCR', 'pdf:Compresser', 'image:Upscale IA', 'image:Compresser'],
