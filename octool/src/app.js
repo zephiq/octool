@@ -510,7 +510,46 @@ const D = {
     build: async (v, info) => dlJobs(v, info),
   },
 };
-D['pdf:OCR'] = SOON('La reconnaissance de texte (OCR) arrive dans une prochaine version.');
+// OCR : le Tesseract intégré à mutool (draw -F ocr.pdf), avec les modèles de langue téléchargés au premier usage.
+// Analyse d'abord : combien des premières pages ont déjà du texte sélectionnable (résultat gardé sur le fichier).
+const OCR_SCAN = 20, OCR_MB = { fra: 4, eng: 15 };
+function ocrScan(f) {
+  if (f.textPages !== undefined || !f.pages) return;
+  f.textPages = null; // analyse en cours
+  invoke('capture', { prog: 'mutool', args: ['draw', '-q', '-F', 'txt', f.path, `1-${Math.min(f.pages, OCR_SCAN)}`] })
+    .then(t => t.split('\f').filter(p => (p.match(/\w/g) || []).length >= 20).length, () => 0)
+    .then(n => { f.textPages = n; if (ts.files[0] == f) renderTool() });
+}
+D['pdf:OCR'] = {
+  accept: ['pdf'], desc: 'Reconnaît le texte d\'un PDF scanné : le texte devient sélectionnable et cherchable. Tout se fait sur ton PC.',
+  check: c => pdfGuard(c),
+  note: c => {
+    const f = c.f; if (!f) return ''; ocrScan(f);
+    const n = Math.min(f.pages || 0, OCR_SCAN), miss = c.v.mode != 'txt' && String(c.v.lang).split('+').filter(l => engines['ocr-' + l] === false);
+    const dl = miss.length ? ` Au premier usage, Octool télécharge les données de cette langue (≈ ${miss.reduce((a, l) => a + OCR_MB[l], 0)} Mo).` : '';
+    if (f.textPages == null) return 'Octool regarde si le document contient déjà du texte…';
+    if (!f.textPages) return `Aucun texte sélectionnable : c'est bien un scan. ${f.pages} page${f.pages > 1 ? 's' : ''} à lire, compte quelques secondes par page.${dl}`;
+    return `Ce PDF contient déjà du texte sélectionnable (${f.textPages} page${f.textPages > 1 ? 's' : ''} sur ${n} vérifiée${n > 1 ? 's' : ''}). ` + (c.v.mode == 'txt' ? 'Octool copie ce texte tel quel, sans OCR.' : `L'OCR refait chaque page en image avec un nouveau texte reconnu : pour juste récupérer le texte, choisis « Copier le texte existant ».${dl}`);
+  },
+  fields: [
+    { k: 'mode', label: 'Résultat', type: 'cards', def: 'pdf', opts: c => [['pdf', 'PDF cherchable', 'Le même document, avec du texte sélectionnable'], ['both', 'PDF + fichier texte', 'En plus, tout le texte dans un .txt'],
+      ...(c.f?.textPages ? [['txt', 'Copier le texte existant', 'Seulement un .txt, sans OCR, instantané']] : [])] },
+    { k: 'lang', label: 'Langue du document', type: 'seg', def: 'fra', opts: [['fra', 'Français'], ['eng', 'Anglais'], ['fra+eng', 'Les deux']], show: v => v.mode != 'txt', hint: 'La bonne langue aide à reconnaître les mots et les accents.' },
+  ],
+  build: async (files, v) => {
+    const f = files[0], pct = p => p.replace(/%/g, '%%'); // mutool draw lit « % » comme un numéro de page
+    const txt = await invoke('unique_path', { path: `${dirOf(f.path)}\\${stemOf(f.name)}.txt` });
+    if (v.mode == 'txt') return [MU(['draw', '-q', '-F', 'txt', '-o', pct(txt), f.path], txt)];
+    const out = await outPath(f, 'OCR', 'pdf'), dir = await invoke('engines_dir');
+    // shortcut: brouillon à nom fixe dans %TEMP%, écrasé à chaque OCR mais jamais effacé ; à supprimer si un job « après » apparaît
+    const tmp = await invoke('write_temp', { name: 'octool-ocr.pdf', content: '' });
+    // 300 dpi : la résolution conseillée pour l'OCR ; le PDF obtenu (images sans perte) est ensuite recompressé en JPEG
+    const jobs = [{ ...MU(['draw', '-r', '300', '-t', v.lang, '-d', dir, '-o', tmp, '-F', 'ocr.pdf', f.path], tmp), needs: v.lang.split('+').map(l => 'ocr-' + l), pages: f.pages }];
+    if (v.mode == 'both') jobs.push(MU(['draw', '-q', '-F', 'txt', '-o', pct(txt), tmp], txt));
+    jobs.push(MU(['clean', '-gggg', '-z', '--color-image-recompress-method=jpeg:80', '--gray-image-recompress-method=jpeg:80', tmp, out], out));
+    return jobs;
+  },
+};
 const PDF_IMG = ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'tif', 'tiff'];
 const WM_JS = `var a = scriptArgs, doc = Document.openDocument(a[0]), n = doc.countPages();
 for (var i = 0; i < n; i++) {
@@ -1023,6 +1062,7 @@ T.event.listen('job-line', e => {
   if (j.stop && (m = line.match(/^out_time_us=(\d+)/))) { $('#tpct').textContent = $('#qp').textContent = 'Enregistrement : ' + dur(m[1] / 1e6); return }
   if ((m = line.match(/^out_time_us=(\d+)/)) && j.expect > 0) j.part = Math.min(1, m[1] / 1e6 / j.expect);
   else if ((m = line.match(/frame=\d+\/\d+ \(([\d.]+)%\)/))) j.part = m[1] / 100;
+  else if (j.pages && (m = line.match(/^page .+ (\d+)$/))) j.part = Math.min(1, m[1] / j.pages); // mutool draw : page terminée
   else if ((m = line.match(/^\[download\] Downloading item (\d+) of (\d+)/))) { j.item = +m[1]; j.items = +m[2]; j.part = (j.item - 1) / j.items; $('#qn').textContent = `${j.item} / ${j.items}` }
   else if ((m = line.match(/^\[download\]\s+([\d.]+)%/))) j.part = Math.max(j.part || 0, j.items ? (j.item - 1 + m[1] / 100) / j.items : m[1] / 100); // vidéo puis son : on ne recule pas
   else if (/^\[(Merger|ExtractAudio)\]/.test(line)) return setProg(-1);
@@ -1039,7 +1079,7 @@ $('#tgo').onclick = async () => {
   let jobs;
   try { jobs = ts.def.url ? await ts.def.build(ts.v, ts.info) : await ts.def.build(ts.files, ts.v) }
   catch (err) { $('#terr').textContent = String(err); return }
-  const miss = [...new Set(jobs.map(j => j.prog))].filter(p => engines[p] === false);
+  const miss = [...new Set(jobs.flatMap(j => [j.prog, ...(j.needs || [])]))].filter(p => engines[p] === false);
   const lazy = ENGINES.filter(e => e.lazy && miss.includes(e.ids[0]));
   if (lazy.length) { lazy.forEach(e => wantLazy.add(e.ids[0])); return openSetup() }
   if (miss.length) { $('#terr').textContent = `${miss.map(p => ENG[p] || p).join(', ')} n'est pas installé sur ce PC.`; return }
@@ -1097,6 +1137,7 @@ $('#tcancel').onclick = () => { const j = ts.job; if (!j) return; if (j.stop) j.
 $('#treveal').onclick = () => ts.last && T.opener.revealItemInDir(ts.last);
 function explain(e) {
   if (/introuvable/.test(e)) return e;
+  if (/language initialisation failed/.test(e)) return 'Les données de langue de l\'OCR n\'ont pas pu être chargées. Si le nom de ton dossier utilisateur Windows contient des accents, l\'OCR ne peut pas les lire.';
   if (ts.def.url) return urlError(e);
   if (/not divisible by 2|dimensions? .*(odd|even)/i.test(e)) return 'La largeur ou la hauteur de l\'image est un nombre impair, ce que ce format refuse. Choisis une taille paire.';
   if (/channel layout/i.test(e)) return 'La disposition des canaux du son n\'est pas prise en charge (son multicanal particulier). Essaie un autre format de sortie.';
@@ -1235,6 +1276,9 @@ const ENGINES = [
   { ids: ['video2x'], name: 'IA vidéo', what: 'agrandir et fluidifier les vidéos', mb: 187, zip: true, strip: 0, lazy: true,
     files: ['video2x.exe', '*.dll', 'models/realesrgan/realesr-animevideov3-x2.*', 'models/realesrgan/realesr-animevideov3-x4.*', 'models/realesrgan/realesrgan-plus-x4.*', 'models/rife/rife-v4.6/*'],
     url: 'https://github.com/k4yt3x/video2x/releases/download/6.4.0/video2x-windows-amd64.zip' },
+  // modèles de langue « best » (Apache-2.0), lus par le moteur OCR intégré à mutool
+  { ids: ['ocr-fra'], name: 'Lecture de texte (français)', what: 'OCR des PDF scannés', mb: 4, lazy: true, file: 'fra.traineddata', url: 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/4.1.0/fra.traineddata' },
+  { ids: ['ocr-eng'], name: 'Lecture de texte (anglais)', what: 'OCR des PDF scannés', mb: 15, lazy: true, file: 'eng.traineddata', url: 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/4.1.0/eng.traineddata' },
   { ids: ['gallery-dl'], name: 'gallery-dl', what: 'photos et galeries', mb: 22, url: 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe' },
 ];
 const setupEl = document.createElement('div');
@@ -1261,7 +1305,7 @@ async function runSetup() {
   setupBusy = true; renderSetup(state);
   try {
     for (const e of missingEngines()) {
-      const dest = `${dir}\\${e.zip ? e.ids[0] + '.zip' : e.ids[0] + '.exe'}`, part = dest + '.part';
+      const dest = `${dir}\\${e.file || (e.zip ? e.ids[0] + '.zip' : e.ids[0] + '.exe')}`, part = dest + '.part';
       state[e.name] = { pct: 0 }; renderSetup(state);
       setupJob = crypto.randomUUID();
       const poll = setInterval(async () => { const b = await invoke('file_size', { path: part }); state[e.name].pct = Math.min(99, Math.round(b / (e.mb * 1048576) * 100)); renderSetup(state) }, 500);

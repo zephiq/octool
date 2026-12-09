@@ -71,6 +71,8 @@ fn engines_now() -> HashMap<String, bool> {
         })
         // moteurs « à la demande » : présents ou non, sans les lancer
         .chain(["realesrgan-ncnn-vulkan", "video2x"].map(|e| (e.to_string(), ENG_DIR.get().is_some_and(|d| d.join(format!("{e}.exe")).exists()))))
+        // modèles de langue de l'OCR (lus par mutool)
+        .chain(["fra", "eng"].map(|l| (format!("ocr-{l}"), ENG_DIR.get().is_some_and(|d| d.join(format!("{l}.traineddata")).exists()))))
         .collect()
 }
 
