@@ -116,7 +116,7 @@ const ACODEC = {
 };
 const audioOut = f => ACODEC[extOf(f.name)] || [];
 // filtres audio sur une vidéo : on garde l'image telle quelle
-const keepVideo = f => f.kind == 'video' ? ['-map', '0:v?', '-map', '0:a', '-c:v', 'copy', ...(extOf(f.name) == 'webm' ? ACODEC.opus : ['mkv', 'mov'].includes(extOf(f.name)) ? AAC : AAC)] : audioOut(f);
+const keepVideo = f => f.kind == 'video' ? ['-map', '0:v?', '-map', '0:a', '-c:v', 'copy', ...(extOf(f.name) == 'webm' ? ACODEC.opus : AAC)] : audioOut(f);
 const one = fn => async (files, v) => [await fn(files[0], v)];
 const needSound = c => { const x = c.files.find(f => f.kind == 'video' && f.audio === 0); return x ? (c.files.length > 1 ? `« ${x.name} » n'a pas de son : retire-la de la liste.` : 'Cette vidéo n\'a pas de son : rien à traiter.') : '' };
 // image avec transparence vers un format qui n'en a pas : on pose l'image sur du blanc
@@ -346,21 +346,23 @@ const D = {
     },
   },
   'audio:Réduire le bruit': {
-    accept: ['audio', 'video'], desc: 'Atténue le souffle et les bruits de fond.', check: needSound,
+    accept: ['audio', 'video'], multi: true, desc: 'Atténue le souffle et les bruits de fond.', check: needSound,
     fields: [{ k: 'lvl', label: 'Intensité', type: 'seg', opts: ['Léger', 'Moyen', 'Fort'], def: 'Moyen' }],
-    build: one(async (f, v) => {
+    build: (files, v) => Promise.all(files.map(async f => {
       const nr = { Léger: 10, Moyen: 20, Fort: 30 }[v.lvl], out = await outPath(f, 'débruité', extOf(f.name));
       return { ...FF(['-i', f.path, '-af', `afftdn=nr=${nr}:nf=-25`, ...keepVideo(f), out]), out, expect: f.dur };
-    }),
+    })),
   },
   'audio:Égaliseur': {
-    accept: ['audio', 'video'], desc: 'Renforce ou adoucit les graves et les aigus.', check: needSound,
+    accept: ['audio', 'video'], multi: true, desc: 'Renforce ou adoucit les graves et les aigus.', check: needSound,
     fields: [{ k: 'bass', label: 'Graves (dB)', type: 'range', min: -12, max: 12, def: 0 }, { k: 'treble', label: 'Aigus (dB)', type: 'range', min: -12, max: 12, def: 0 }],
-    build: one(async (f, v) => {
+    build: (files, v) => {
       if (+v.bass == 0 && +v.treble == 0) throw 'Déplace au moins un curseur.';
-      const out = await outPath(f, 'égalisé', extOf(f.name));
-      return { ...FF(['-i', f.path, '-af', `bass=g=${v.bass},treble=g=${v.treble}`, ...keepVideo(f), out]), out, expect: f.dur };
-    }),
+      return Promise.all(files.map(async f => {
+        const out = await outPath(f, 'égalisé', extOf(f.name));
+        return { ...FF(['-i', f.path, '-af', `bass=g=${v.bass},treble=g=${v.treble}`, ...keepVideo(f), out]), out, expect: f.dur };
+      }));
+    },
   },
   'audio:Volume': {
     accept: ['audio', 'video'], multi: true, desc: 'Uniformise ou change le volume d\'un ou plusieurs fichiers.', check: needSound,
@@ -368,7 +370,7 @@ const D = {
     { k: 'gain', label: 'Gain (dB)', type: 'range', min: -20, max: 20, def: 6, show: v => v.mode == 'gain' }],
     build: async (files, v) => {
       if (v.mode != 'norm' && !+v.gain) throw 'Déplace le curseur pour changer le volume.';
-      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000' : `volume=${v.gain}dB`;
+      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000' : `volume=${v.gain}dB${v.gain > 0 ? ',alimiter=limit=0.97' : ''}`;
       return Promise.all(files.map(async f => {
         const out = await outPath(f, 'volume', extOf(f.name));
         return { ...FF(['-i', f.path, '-af', af, ...keepVideo(f), out]), out, expect: f.dur };
@@ -441,9 +443,9 @@ const D = {
       if (v.mode == 'Largeur' && !(w > 0 && w < 20000)) throw 'Indique une largeur en pixels, par exemple 1280.';
       const sc = v.mode == 'Largeur' ? `scale=${w}:-2` : `scale=trunc(iw*${parseInt(v.pct) / 100}/2)*2:-2`;
       return Promise.all(files.map(async f => {
-        const ext = ['heic', 'avif'].includes(extOf(f.name)) ? 'jpg' : extOf(f.name);
+        const ext = ['heic', 'avif'].includes(extOf(f.name)) ? 'jpg' : extOf(f.name), q = ext == 'jpg' || ext == 'jpeg' ? ['-q:v', '2'] : ext == 'webp' ? ['-quality', '90'] : [];
         const out = await outPath(f, v.mode == 'Largeur' ? `${w}px` : v.pct.replace(' ', ''), ext);
-        return { ...FF(['-i', f.path, '-vf', sc, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
+        return { ...FF(['-i', f.path, '-vf', sc, ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
       }));
     },
   },
@@ -553,12 +555,11 @@ D['pdf:OCR'] = {
     const txt = await invoke('unique_path', { path: `${dirOf(f.path)}\\${stemOf(f.name)}.txt` });
     if (v.mode == 'txt') return [MU(['draw', '-q', '-F', 'txt', '-o', pct(txt), f.path], txt)];
     const out = await outPath(f, 'OCR', 'pdf'), dir = await invoke('engines_dir');
-    // shortcut: brouillon à nom fixe dans %TEMP%, écrasé à chaque OCR mais jamais effacé ; à supprimer si un job « après » apparaît
     const tmp = await invoke('write_temp', { name: 'octool-ocr.pdf', content: '' });
     // 300 dpi : la résolution conseillée pour l'OCR ; le PDF obtenu (images sans perte) est ensuite recompressé en JPEG
     const jobs = [{ ...MU(['draw', '-r', '300', '-t', v.lang, '-d', dir, '-o', tmp, '-F', 'ocr.pdf', f.path], tmp), needs: v.lang.split('+').map(l => 'ocr-' + l), pages: f.pages }];
     if (v.mode == 'both') jobs.push(MU(['draw', '-q', '-F', 'txt', '-o', pct(txt), tmp], txt));
-    jobs.push(MU(['clean', '-gggg', '-z', '--color-image-recompress-method=jpeg:80', '--gray-image-recompress-method=jpeg:80', tmp, out], out));
+    jobs.push({ ...MU(['clean', '-gggg', '-z', '--color-image-recompress-method=jpeg:80', '--gray-image-recompress-method=jpeg:80', tmp, out], out), after: async () => { await invoke('remove_file', { path: tmp }); return out } });
     return jobs;
   },
 };
@@ -598,7 +599,7 @@ Object.assign(D, {
   'pdf:Signer': {
     accept: ['pdf'], desc: 'Pose l\'image de ta signature (photo ou scan, PNG transparent idéalement) sur une page. Ce n\'est pas une signature électronique certifiée.',
     check: c => pdfGuard(c),
-    fields: [{ k: 'img', label: 'Image de la signature', type: 'file', exts: ['png', 'jpg', 'jpeg'], def: '' },
+    fields: [{ k: 'img', label: 'Image de la signature', type: 'file', exts: ['png', 'jpg', 'jpeg'], def: () => { try { return localStorage.getItem('octool.sign') || '' } catch { return '' } } },
     { k: 'pg', label: 'Page', type: 'seg', opts: [['last', 'Dernière page'], ['first', 'Première page']], def: 'last' },
     { k: 'pos', label: 'Position', type: 'seg', opts: [['right', 'En bas à droite'], ['left', 'En bas à gauche']], def: 'right' },
     { k: 'sz', label: 'Taille', type: 'seg', opts: [['0.2', 'Petite'], ['0.3', 'Moyenne'], ['0.4', 'Grande']], def: '0.3' }],
@@ -689,7 +690,7 @@ Object.assign(D, {
         // une page par image, puis on assemble
         const tmp = dirOf(await invoke('write_temp', { name: 'octool-pdf.txt', content: '' })), stamp = Date.now();
         const parts = files.map((x, i) => `${tmp}\\octool-${stamp}-${i}.pdf`);
-        return [...files.map((x, i) => MU(['convert', '-o', parts[i], x.path], out)), MU(['merge', '-o', out, ...parts], out)];
+        return [...files.map((x, i) => MU(['convert', '-o', parts[i], x.path], out)), { ...MU(['merge', '-o', out, ...parts], out), after: async () => { await Promise.all(parts.map(path => invoke('remove_file', { path }))); return out } }];
       }
       const dir = await invoke('unique_path', { path: `${dirOf(f.path)}\\${stemOf(f.name)} (images)` });
       await invoke('make_dir', { path: dir });
@@ -719,7 +720,7 @@ async function startShare(files) {
 }
 async function stopShare(msg = 'Partage arrêté.') {
   await invoke('send_stop'); sendOn = null;
-  if (ts.def?.serve) { $('#tout').textContent = msg; $('#tgo').hidden = false; $('#tgo').focus() }
+  if (ts.def?.serve) { const l = $('#recvl'); $('#tout').textContent = msg; if (l?.children.length) $('#tout').append(l); $('#tgo').hidden = false; $('#tgo').focus() }
   say(msg);
 }
 T.event.listen('send-recv', e => {
@@ -1031,7 +1032,7 @@ tv.addEventListener('click', async e => {
   if (b.dataset.file) {
     const fd = ts.def.fields.find(x => x.k == b.dataset.file);
     const p = await T.dialog.open({ multiple: false, filters: [{ name: fd.label, extensions: fd.exts }] });
-    if (p) { ts.v[fd.k] = p; renderTool() }
+    if (p) { ts.v[fd.k] = p; if (fd.k == 'img') try { localStorage.setItem('octool.sign', p) } catch { } renderTool() }
   }
 });
 tv.addEventListener('input', e => {
