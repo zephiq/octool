@@ -118,12 +118,13 @@ const audioOut = f => ACODEC[extOf(f.name)] || [];
 // filtres audio sur une vidéo : on garde l'image telle quelle
 const keepVideo = f => f.kind == 'video' ? ['-map', '0:v?', '-map', '0:a', '-c:v', 'copy', ...(extOf(f.name) == 'webm' ? ACODEC.opus : ['mkv', 'mov'].includes(extOf(f.name)) ? AAC : AAC)] : audioOut(f);
 const one = fn => async (files, v) => [await fn(files[0], v)];
-const needSound = c => c.f && c.f.kind == 'video' && c.f.audio === 0 ? 'Cette vidéo n\'a pas de son : rien à traiter.' : '';
+const needSound = c => { const x = c.files.find(f => f.kind == 'video' && f.audio === 0); return x ? (c.files.length > 1 ? `« ${x.name} » n'a pas de son : retire-la de la liste.` : 'Cette vidéo n\'a pas de son : rien à traiter.') : '' };
 // image avec transparence vers un format qui n'en a pas : on pose l'image sur du blanc
 const flatten = (f, ext) => f.alpha && ['jpg', 'bmp'].includes(ext) && f.w ? ['-filter_complex', `color=white:s=${f.w}x${f.h}[b];[b][0:v]overlay=shortest=1`] : [];
 const alphaNote = (c, fmt) => c.files.some(f => f.alpha) && ['JPG', 'BMP'].includes(fmt) ? 'Image transparente : la transparence sera remplacée par du blanc. Choisis PNG ou WEBP pour la garder.' : '';
 
 const TIME = (k, label, def) => ({ k, label, type: 'text', def, hint: 'Format 1:30 ou 0:01:30' });
+let MICS = null, MICERR = '', RECDIR = '';
 const SOON = msg => ({ soon: msg });
 const V2X = (f, args, out) => ({ prog: 'video2x', args: ['-i', f.path, '-o', out, ...args, '-c', 'libx264', '-e', 'crf=18', '-e', 'preset=medium'], out, expect: -1 });
 
@@ -283,6 +284,17 @@ const D = {
       return { ...FF(['-ss', String(s), '-t', String(l), '-i', f.path, '-vf', `fps=${v.fps},scale=${v.w}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`, '-loop', '0', out]), out, expect: l };
     }),
   },
+  'video:Extraire une image': {
+    accept: ['video'], marks: { pic: 't' }, desc: 'Enregistre une image de la vidéo en PNG. Lance la lecture, mets en pause sur l\'image voulue, puis clique « Capturer ici ».',
+    fields: [{ ...TIME('t', 'Instant', ''), hint: c => c.f?.dur ? `La vidéo dure ${dur(c.f.dur)}. Vide : on prend la position du lecteur.` : 'Vide : on prend la position du lecteur.' }],
+    build: one(async (f, v) => {
+      const t = String(v.t).trim() ? tsec(v.t) : $('#tplay video')?.currentTime;
+      if (t == null || isNaN(t)) throw 'Écris l\'instant comme 1:30 ou 0:01:30, ou clique « Capturer ici ».';
+      if (f.dur && t >= f.dur) throw `Cet instant dépasse la fin de la vidéo (${dur(f.dur)}).`;
+      const out = await outPath(f, 'image', 'png');
+      return { ...FF(['-ss', String(t), '-i', f.path, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
+    }),
+  },
   'video:Upscale IA': {
     accept: ['video'], desc: 'Agrandit une vidéo par IA en recréant les détails, image par image, sur la carte graphique. Le moteur (≈ 190 Mo) est téléchargé au premier usage.',
     check: c => c.f?.w && c.f.w * 2 > 7680 ? 'Cette vidéo est déjà trop grande pour être agrandie.' : '',
@@ -312,15 +324,15 @@ const D = {
   },
 
   'audio:Convertir': {
-    accept: ['audio', 'video'], desc: 'Change le format d\'un son, ou extrait la bande son d\'une vidéo.', check: needSound,
+    accept: ['audio', 'video'], multi: true, desc: 'Change le format d\'un ou plusieurs sons, ou extrait la bande son de vidéos.', check: needSound,
     fields: [{ k: 'fmt', label: 'Format', type: 'seg', opts: ['MP3', 'M4A', 'WAV', 'FLAC', 'OGG', 'OPUS'], def: 'MP3' },
     { k: 'q', label: 'Qualité', type: 'seg', opts: ['Haute', 'Moyenne'], def: 'Haute', show: v => !['WAV', 'FLAC'].includes(v.fmt) }],
-    build: one(async (f, v) => {
+    build: (files, v) => Promise.all(files.map(async f => {
       const ext = v.fmt.toLowerCase(), hi = v.q == 'Haute';
       const c = { mp3: ['-c:a', 'libmp3lame', '-q:a', hi ? '0' : '4'], m4a: ['-c:a', 'aac', '-b:a', hi ? '256k' : '160k'], wav: ['-c:a', 'pcm_s16le'], flac: ['-c:a', 'flac'], ogg: ['-c:a', 'libvorbis', '-q:a', hi ? '8' : '5'], opus: ['-c:a', 'libopus', '-b:a', hi ? '160k' : '96k'] }[ext];
       const out = await outPath(f, 'converti', ext);
       return { ...FF(['-i', f.path, '-vn', '-map', '0:a:0', ...c, out]), out, expect: f.dur };
-    }),
+    })),
   },
   'audio:Couper': { accept: ['audio'], marks: { start: 'start', end: 'end' }, desc: 'Garde seulement un passage du son. Lance la lecture et clique « Début ici » puis « Fin ici ».', fields: cutFields, build: ffCut },
   'audio:Fusionner': {
@@ -351,16 +363,46 @@ const D = {
     }),
   },
   'audio:Volume': {
-    accept: ['audio', 'video'], desc: 'Uniformise ou change le volume.', check: needSound,
+    accept: ['audio', 'video'], multi: true, desc: 'Uniformise ou change le volume d\'un ou plusieurs fichiers.', check: needSound,
     fields: [{ k: 'mode', label: 'Action', type: 'cards', def: 'norm', opts: [['norm', 'Normaliser', 'Volume régulier au niveau standard (−16 LUFS)'], ['gain', 'Ajuster', 'Monter ou baisser de quelques décibels']] },
     { k: 'gain', label: 'Gain (dB)', type: 'range', min: -20, max: 20, def: 6, show: v => v.mode == 'gain' }],
-    build: one(async (f, v) => {
+    build: async (files, v) => {
       if (v.mode != 'norm' && !+v.gain) throw 'Déplace le curseur pour changer le volume.';
-      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000' : `volume=${v.gain}dB`, out = await outPath(f, 'volume', extOf(f.name));
-      return { ...FF(['-i', f.path, '-af', af, ...keepVideo(f), out]), out, expect: f.dur };
-    }),
+      const af = v.mode == 'norm' ? 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000' : `volume=${v.gain}dB`;
+      return Promise.all(files.map(async f => {
+        const out = await outPath(f, 'volume', extOf(f.name));
+        return { ...FF(['-i', f.path, '-af', af, ...keepVideo(f), out]), out, expect: f.dur };
+      }));
+    },
   },
-  'audio:Enregistrer': SOON("L'enregistrement au micro arrive bientôt."),
+  // Micro : ffmpeg écoute via dshow. « Annuler » devient « Arrêter » : stop_job écrit « q » sur l'entrée de ffmpeg,
+  // qui ferme alors proprement le fichier (un taskkill laisserait un WAV sans taille ou un MP3 tronqué).
+  'audio:Enregistrer': {
+    nofile: true, desc: 'Enregistre ta voix avec le micro. Clique sur Lancer pour commencer, puis sur Arrêter : le fichier est rangé dans ton dossier Musique.',
+    init: async () => {
+      MICS = null; MICERR = '';
+      try {
+        const txt = await invoke('capture_err', { prog: 'ffmpeg', args: ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'] });
+        let audio = false; MICS = [];
+        for (const l of txt.split(/\r?\n/)) {
+          const m = l.match(/"([^"]+)"\s+\(audio\)/) || (audio && !/Alternative name/.test(l) && l.match(/^\[dshow[^\]]*\]\s+"([^"]+)"\s*$/)); // ancien format : noms sous « audio devices »
+          if (/DirectShow video devices/.test(l)) audio = false; else if (/DirectShow audio devices/.test(l)) audio = true;
+          if (m && !MICS.includes(m[1])) MICS.push(m[1]);
+        }
+      } catch (e) { MICS = []; MICERR = String(e) }
+    },
+    check: () => MICS === null ? 'Recherche des micros…' : MICS.length ? '' : MICERR || 'Aucun micro détecté. Branche un micro puis rouvre cet outil.',
+    where: () => `Dans ${RECDIR || 'ton dossier Musique'}.`,
+    fields: [{ k: 'mic', label: 'Micro', type: 'seg', opts: () => MICS || [] },
+    { k: 'fmt', label: 'Format', type: 'seg', opts: [['MP3', 'MP3 (léger)'], ['WAV', 'WAV (sans perte)']], def: 'MP3' }],
+    build: async (files, v) => {
+      if (!v.mic) throw 'Choisis un micro.';
+      const ext = v.fmt.toLowerCase(), d = new Date(), z = n => String(n).padStart(2, '0');
+      RECDIR = RECDIR || await T.path.audioDir().catch(() => '') || DLDIR;
+      const out = await invoke('unique_path', { path: `${RECDIR}\\Enregistrement ${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}h${z(d.getMinutes())}.${ext}` });
+      return [{ ...FF(['-f', 'dshow', '-i', 'audio=' + v.mic, ...ACODEC[ext], out]), out, expect: 0, stop: true }];
+    },
+  },
 
   'image:Convertir': {
     accept: ['image'], multi: true, desc: 'Change le format d\'une ou plusieurs images.',
@@ -404,6 +446,16 @@ const D = {
         return { ...FF(['-i', f.path, '-vf', sc, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
       }));
     },
+  },
+  'image:Pivoter': {
+    accept: ['image'], multi: true, desc: 'Tourne une ou plusieurs images, ou les retourne en miroir.',
+    fields: [{ k: 'rot', label: 'Action', type: 'seg', def: 'right', opts: [['right', '90° à droite ↻'], ['left', '90° à gauche ↺'], ['180', '180°'], ['mh', 'Miroir horizontal'], ['mv', 'Miroir vertical']] }],
+    build: (files, v) => Promise.all(files.map(async f => {
+      const vf = { right: 'transpose=1', left: 'transpose=2', 180: 'transpose=1,transpose=1', mh: 'hflip', mv: 'vflip' }[v.rot];
+      const ext = ['heic', 'avif'].includes(extOf(f.name)) ? 'jpg' : extOf(f.name), q = ext == 'jpg' || ext == 'jpeg' ? ['-q:v', '2'] : ext == 'webp' ? ['-quality', '90'] : [];
+      const out = await outPath(f, 'pivoté', ext);
+      return { ...FF(['-i', f.path, '-vf', vf, ...q, '-frames:v', '1', '-update', '1', out]), out, expect: 0 };
+    })),
   },
   'image:Détourage': SOON("Le détourage par IA (rembg) arrive bientôt. Son modèle (≈ 170 Mo) sera téléchargé au premier usage."),
   'image:Upscale IA': {
@@ -828,6 +880,7 @@ function openTool(i, t) {
   tin.innerHTML = ''; $('#terr').textContent = ''; $('#treveal').hidden = true;
   renderTool();
   tv.classList.add('open'); tv.inert = false; panel.inert = true; crumb(2);
+  if (def.init) def.init().then(() => ts.def == def && renderTool());
   setTimeout(() => (tv.querySelector('#lurl, #tin button, #tfields input, #tfields button:not([disabled])') || $('#th')).focus(), RM ? 0 : 300);
 }
 function closeTool() { if (!tv.classList.contains('open')) return; $('#tplay video, #tplay audio')?.pause(); tv.classList.remove('open'); tv.inert = true; panel.inert = st.sec < 0; st.tool = null; urlToken++ }
@@ -845,14 +898,15 @@ function renderPlayer() {
   if (!box) { box = document.createElement('div'); box.id = 'tplay'; tin.after(box) }
   const f = ts.files[0], d = ts.def;
   if (!d.marks || !f || !['video', 'audio'].includes(f.kind)) { box.innerHTML = ''; box.dataset.p = ''; return }
-  if (box.dataset.p == f.path) return; // même fichier : on ne recharge pas le lecteur
-  box.dataset.p = f.path;
+  const pk = ts.key + '|' + f.path;
+  if (box.dataset.p == pk) return; // même outil et même fichier : on ne recharge pas le lecteur
+  box.dataset.p = pk;
   const tag = f.kind == 'video' ? 'video' : 'audio';
   box.innerHTML = `<${tag} src="${esc(src(f.path))}" controls preload="metadata" ${f.thumb ? `poster="${esc(f.thumb)}"` : ''}></${tag}>
-    <div class="marks"><button class="seg" data-mark="start">⟦ Début ici</button><button class="seg" data-mark="end">Fin ici ⟧</button><span class="mono" id="tpos"></span></div>`;
+    <div class="marks">${d.marks.pic ? '<button class="seg" data-mark="pic">Capturer ici</button>' : '<button class="seg" data-mark="start">⟦ Début ici</button><button class="seg" data-mark="end">Fin ici ⟧</button>'}<span class="mono" id="tpos"></span></div>`;
   const m = box.querySelector(tag);
   m.ontimeupdate = () => $('#tpos').textContent = fmtT(m.currentTime);
-  m.onerror = () => { box.innerHTML = `<p class="note">Aperçu impossible pour ce format dans Octool : écris les temps à la main.</p>`; box.dataset.p = f.path };
+  m.onerror = () => { box.innerHTML = `<p class="note">Aperçu impossible pour ce format dans Octool : écris les temps à la main.</p>`; box.dataset.p = pk };
 }
 function mark(which) {
   const m = $('#tplay video, #tplay audio'); if (!m) return;
@@ -878,7 +932,7 @@ function renderTool() {
   else if (d.nofile) tin.innerHTML = '';
   else {
     const acc = d.accept ? d.accept.map(k => EXT[k].join(', .')).join(', .') : 'tous les fichiers';
-    tin.innerHTML = ts.files.map((f, j) => `<div class="fbox">${f.thumb ? `<img class="fth" src="${esc(f.thumb)}" alt="">` : `<span class="fth ic">${ICON[f.kind] || ICON.other}</span>`}<div><b>${esc(f.name)}</b><small>${esc(describe(f))}</small></div><button class="link" data-rm="${j}" aria-label="Retirer ${esc(f.name)}">Retirer</button></div>`).join('') +
+    tin.innerHTML = ts.files.map((f, j) => `<div class="fbox">${f.thumb ? `<img class="fth" src="${esc(f.thumb)}" alt="">` : `<span class="fth ic">${ICON[f.kind] || ICON.other}</span>`}<div><b>${esc(f.name)}</b><small>${esc(describe(f))}</small></div>${d.multi && ts.files.length > 1 ? `<span class="mv"><button class="link" data-up="${j}" aria-label="Monter ${esc(f.name)}"${j ? '' : ' disabled'}>Monter</button><button class="link" data-down="${j}" aria-label="Descendre ${esc(f.name)}"${j < ts.files.length - 1 ? '' : ' disabled'}>Descendre</button></span>` : ''}<button class="link" data-rm="${j}" aria-label="Retirer ${esc(f.name)}">Retirer</button></div>`).join('') +
       (d.dirs ? '<button class="seg" id="fdir">Ajouter un dossier</button>' : '') + (!ts.files.length || d.multi ? `<button class="fdrop" id="fpick"><b>${ts.files.length ? 'Ajouter un fichier' : 'Choisis un fichier'}</b>ou glisse-le n'importe où sur la fenêtre${d.accept ? ` · .${acc}` : ''}</button>` : '');
   }
   renderPlayer();
@@ -898,13 +952,19 @@ function renderTool() {
   }).join('');
   if (sendOn && d.serve) { $('#tgo').hidden = true; return }
   const f = ts.files[0];
-  $('#tout').textContent = d.go ? (d.nofile || f ? 'Le QR code apparaîtra ici.' : 'Choisis d\'abord un fichier.') : d.url ? `Dans ${DLDIR || 'Téléchargements'}.` : f ? `À côté du fichier d'origine, dans ${dirOf(f.path)}.` : 'Choisis d\'abord un fichier.';
+  $('#tout').textContent = d.where ? d.where() : d.go ? (d.nofile || f ? 'Le QR code apparaîtra ici.' : 'Choisis d\'abord un fichier.') : d.url ? `Dans ${DLDIR || 'Téléchargements'}.` : f ? `À côté du fichier d'origine, dans ${dirOf(f.path)}.` : 'Choisis d\'abord un fichier.';
   $('#tgo').disabled = busy || !ready || !!block;
 }
 tv.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || ts.job) return;
   if (b.dataset.k) { ts.v[b.dataset.k] = b.dataset.v; $('#terr').textContent = ''; renderTool(); return tf.querySelector(`[data-k="${b.dataset.k}"][data-v="${CSS.escape(b.dataset.v)}"]`)?.focus() }
   if (b.dataset.rm) { ts.files.splice(+b.dataset.rm, 1); applyDefaults(); renderTool(); return (tin.querySelector('[data-rm], #fpick'))?.focus() }
+  if (b.dataset.up || b.dataset.down) {
+    const i = +(b.dataset.up ?? b.dataset.down), j = b.dataset.up ? i - 1 : i + 1;
+    [ts.files[i], ts.files[j]] = [ts.files[j], ts.files[i]]; applyDefaults(); renderTool();
+    // le focus suit le fichier déplacé ; si son bouton est désormais grisé (en haut ou en bas), on prend l'autre
+    return (tin.querySelector(`[data-${b.dataset.up ? 'up' : 'down'}="${j}"]:not([disabled])`) || tin.querySelector(`[data-${b.dataset.up ? 'down' : 'up'}="${j}"]:not([disabled])`))?.focus();
+  }
   if (b.id == 'fpick') return pickFiles();
   if (b.id == 'fdir') {
     const p = await T.dialog.open({ directory: true }); if (!p) return;
@@ -960,6 +1020,7 @@ function setProg(p) {
 T.event.listen('job-line', e => {
   const [id, line] = e.payload, j = ts.job; if (!j || id != j.id) return;
   let m;
+  if (j.stop && (m = line.match(/^out_time_us=(\d+)/))) { $('#tpct').textContent = $('#qp').textContent = 'Enregistrement : ' + dur(m[1] / 1e6); return }
   if ((m = line.match(/^out_time_us=(\d+)/)) && j.expect > 0) j.part = Math.min(1, m[1] / 1e6 / j.expect);
   else if ((m = line.match(/frame=\d+\/\d+ \(([\d.]+)%\)/))) j.part = m[1] / 100;
   else if ((m = line.match(/^\[download\] Downloading item (\d+) of (\d+)/))) { j.item = +m[1]; j.items = +m[2]; j.part = (j.item - 1) / j.items; $('#qn').textContent = `${j.item} / ${j.items}` }
@@ -983,7 +1044,7 @@ $('#tgo').onclick = async () => {
   if (lazy.length) { lazy.forEach(e => wantLazy.add(e.ids[0])); return openSetup() }
   if (miss.length) { $('#terr').textContent = `${miss.map(p => ENG[p] || p).join(', ')} n'est pas installé sur ce PC.`; return }
 
-  const label = ts.tool, def = ts.def, secId = S[ts.sec].id, src = ts.files[0], first = ts.def.url ? (ts.info.title || ts.info.url) : src.name;
+  const label = ts.tool, def = ts.def, secId = S[ts.sec].id, src = ts.files[0], first = ts.def.url ? (ts.info.title || ts.info.url) : src ? src.name : label;
   st.busy = true; setMood('focus'); q.classList.remove('empty'); stampEl.classList.remove('go');
   $('#qn').textContent = jobs.length > 1 && !ts.def.url ? `${jobs.length} fichiers` : first; $('#qa').textContent = label; $('#qe').textContent = '';
   $('#tprog').hidden = false; $('#tgo').hidden = true; $('#tcancel').focus(); setProg(jobs.some(j => j.expect > 0) ? 0 : -1);
@@ -992,15 +1053,18 @@ $('#tgo').onclick = async () => {
   for (let n = 0; n < jobs.length && !err; n++) {
     const j = ts.job = { ...jobs[n], id: crypto.randomUUID(), n, total: jobs.length };
     if (!(j.expect > 0)) setProg(jobs.length > 1 ? n / jobs.length : -1);
-    try { await invoke('run_job', { id: j.id, prog: j.prog, args: j.args }); if (j.after) j.out = await j.after(); last = j }
+    $('#tcancel').textContent = j.stop ? 'Arrêter' : 'Annuler';
+    try { await invoke('run_job', { id: j.id, prog: j.prog, args: j.args, keepStdin: !!j.stop }); if (j.after) j.out = await j.after(); last = j }
     catch (x) {
+      // arrêt demandé par l'utilisateur : si le fichier existe, c'est un enregistrement réussi
+      if (j.stopped && j.out && await invoke('file_size', { path: j.out }) > 0) { last = j; continue }
       err = String(x);
       if (j.trash) invoke('trash_files', { paths: [j.trash] }).catch(() => { });
       // pas de fichier cassé laissé à côté de l'original
       if (['ffmpeg', 'mutool', 'realesrgan-ncnn-vulkan'].includes(j.prog) && j.out && /\.[a-z0-9]{2,4}$/i.test(j.out)) invoke('remove_file', { path: j.out });
     }
   }
-  ts.job = null; st.busy = false; $('#tprog').hidden = true;
+  ts.job = null; st.busy = false; $('#tprog').hidden = true; $('#tcancel').textContent = 'Annuler';
   if (err) {
     setMood('curious'); q.classList.add('empty');
     if (ts.def == def) $('#terr').textContent = err == 'Annulé.' ? 'Tâche annulée.' : explain(err);
@@ -1019,13 +1083,17 @@ $('#tgo').onclick = async () => {
   if (same) {
     $('#tout').textContent = dup || (sz ? `Terminé : ${sz}.` : 'Terminé.'); $('#tgo').hidden = false; $('#treveal').hidden = !out;
     $('#tout').tabIndex = -1; ($('#treveal').hidden ? $('#tout') : $('#treveal')).focus();
+    if (label == 'Compresser' && jobs.length == ts.files.length) {
+      const big = (await Promise.all(jobs.map(async (j, i) => j.out && await invoke('file_size', { path: j.out }) > ts.files[i].bytes))).filter(Boolean).length;
+      if (big) $('#tout').insertAdjacentHTML('beforeend', `<span class="note warn" style="display:block;margin-top:10px">${jobs.length == 1 ? `Attention : le résultat (${size(after)}) est plus gros que l'original (${src.size}). Garde plutôt l'original, ou choisis un réglage plus fort.` : `Attention : pour ${big} fichier${big > 1 ? 's' : ''} sur ${jobs.length}, le résultat est plus gros que l'original. Garde plutôt les originaux, ou choisis un réglage plus fort.`}</span>`);
+    }
   } else renderTool();
   if (same && out && ['video', 'image', 'pdf'].includes(kindOf(out))) fileInfo(out).then(o => { if (o.thumb && ts.last == out) $('#tout').insertAdjacentHTML('afterbegin', `<img class="rth" src="${esc(o.thumb)}" alt="Aperçu du résultat">`) });
   toast(`<b>✓ Terminé</b>${esc(out ? nameOf(out) : first)}`); say(`Terminé : ${label}.`);
   addRec({ n: out ? nameOf(out) : first, a: label.toLowerCase(), s: sz, out, sec: secId, t: label });
   setTimeout(() => { if (!st.busy) { setMood('curious'); q.classList.add('empty'); stampEl.classList.remove('go') } }, 3000);
 };
-$('#tcancel').onclick = () => ts.job && invoke('cancel_job', { id: ts.job.id });
+$('#tcancel').onclick = () => { const j = ts.job; if (!j) return; if (j.stop) j.stopped = true; invoke(j.stop ? 'stop_job' : 'cancel_job', { id: j.id }) };
 $('#treveal').onclick = () => ts.last && T.opener.revealItemInDir(ts.last);
 function explain(e) {
   if (/introuvable/.test(e)) return e;
@@ -1034,6 +1102,7 @@ function explain(e) {
   if (/channel layout/i.test(e)) return 'La disposition des canaux du son n\'est pas prise en charge (son multicanal particulier). Essaie un autre format de sortie.';
   if (/Error (re)?initializing (the )?(filter|output)|Error while filtering|Filtergraph/i.test(e)) return 'Octool n\'a pas pu appliquer le réglage à ce fichier (taille, format d\'image ou son non compatible). Essaie d\'autres options.';
   if (/Invalid argument/i.test(e)) return 'Un réglage n\'est pas accepté pour ce fichier ou ce format. Essaie d\'autres options.';
+  if (/dshow|Could not run graph|Immediate exit requested/.test(e)) return 'Micro inaccessible. Vérifie que Windows autorise les applications de bureau à utiliser le micro (Paramètres > Confidentialité > Micro) et qu\'aucune autre application ne le bloque.';
   if (/matches no streams/.test(e)) return 'Ce fichier n\'a pas la piste demandée.';
   if (/codec not currently supported in container|Could not write header|incompatible with output codec|not supported in container/.test(e)) return 'Ce format n\'accepte pas ces pistes telles quelles. Essaie la méthode « Compatible ».';
   if (/Non-monotonous|Invalid data found/.test(e)) return 'Fichier illisible ou abîmé.';

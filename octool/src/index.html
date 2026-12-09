@@ -260,6 +260,7 @@ aside{padding:30px 30px 18px;display:flex;flex-direction:column;gap:34px;min-hei
 .fbox b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
 .fbox small{color:var(--ink2);font-size:12.5px}
 .fbox .link{margin-left:auto;white-space:nowrap}
+.fbox .mv{margin-left:auto;display:flex;gap:14px}.fbox .mv .link,.fbox .mv+.link{margin-left:0}.fbox .link:disabled{opacity:.35;cursor:default}
 .fdrop{border:1.5px dashed rgba(27,26,34,.25);border-radius:8px;padding:26px;text-align:center;background:none;width:100%;cursor:pointer;color:var(--ink2);font-size:14px;transition:border-color .3s,background .3s}
 .fdrop:hover,.fdrop.over{border-color:var(--abys);background:rgba(31,78,121,.05);color:var(--ink)}
 .fdrop b{display:block;color:var(--ink);font:400 19px 'Fraunces',serif;margin-bottom:4px}
@@ -400,9 +401,9 @@ const f=n=>Math.round(n*10)/10;
 // Ordre = l'anneau, de gauche à droite en passant par le haut (les flèches suivent cet ordre)
 const S=[
  {id:'arch',n:'Archives',f:'ZIP · TAR · 7Z · RAR',a:170,L:180,b:.3,c:-1,t:['Extraire','Créer']},
- {id:'image',n:'Images',f:'JPG · PNG · WEBP · HEIC',a:203,L:198,b:.3,c:-1,t:['Convertir','Compresser','Redimensionner','Détourage','Upscale IA']},
+ {id:'image',n:'Images',f:'JPG · PNG · WEBP · HEIC',a:203,L:198,b:.3,c:-1,t:['Convertir','Compresser','Redimensionner','Pivoter','Détourage','Upscale IA']},
  {id:'audio',n:'Audio',f:'MP3 · WAV · FLAC · OGG',a:236,L:205,b:.25,c:-1,t:['Convertir','Couper','Fusionner','Réduire le bruit','Égaliseur','Volume','Enregistrer']},
- {id:'video',n:'Vidéo',f:'MP4 · MKV · MOV · WEBM',a:270,L:205,b:.12,c:-.9,t:['Convertir','Compresser','Couper','Fusionner','Éditer','Sous-titres','Vers GIF','Upscale IA','60 FPS']},
+ {id:'video',n:'Vidéo',f:'MP4 · MKV · MOV · WEBM',a:270,L:205,b:.12,c:-.9,t:['Convertir','Compresser','Couper','Fusionner','Éditer','Sous-titres','Vers GIF','Extraire une image','Upscale IA','60 FPS']},
  {id:'pdf',n:'PDF',f:'PDF · JPG · PNG',a:304,L:205,b:-.25,c:1,t:['Fusionner','Découper','Compresser','OCR','Signer','Protéger','PDF ↔ images','Filigrane']},
  {id:'send',n:'Envoyer',f:'Wi-Fi local · QR code',a:337,L:198,b:-.3,c:1,t:['Vers téléphone','Vers PC','QR code']},
  {id:'dl',n:'Téléchargement',f:'Lien → vidéo · audio · photos',a:370,L:180,b:-.3,c:1,t:['Télécharger']}];
@@ -583,6 +584,8 @@ const SYN={
  'Éditer':'modifier editer edit vitesse ralentir accelerer recadrer crop pivoter rotation tourner retourner miroir inverser montage',
  'Sous-titres':'sous titre soustitre subtitles subtitle srt vtt legende transcription transcrire texte',
  'Vers GIF':'gif anime animation meme boucle',
+ 'Extraire une image':'capture capturer screenshot image fixe frame photo miniature png arret sur image extraire image screen',
+ 'Pivoter':'pivoter rotation tourner retourner miroir inverser flip rotate 90 180 paysage portrait couche',
  'Upscale IA':'upscale upscaling amelioration ameliorer agrandir augmenter resolution qualite nettete net 4k hd full ia ai intelligence artificielle super enhance flou pixelise',
  '60 FPS':'fps fluidite fluide images par seconde interpolation frame rate saccade ralenti rife',
  'Réduire le bruit':'bruit souffle debruiter nettoyer denoise parasite gresillement vent clean',
