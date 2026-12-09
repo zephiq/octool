@@ -49,7 +49,7 @@ fn pump(r: impl Read, mut f: impl FnMut(String)) {
 
 #[tauri::command]
 fn engines() -> HashMap<String, bool> {
-    [("ffmpeg", "-version"), ("ffprobe", "-version"), ("yt-dlp", "--version"), ("gallery-dl", "--version"), ("tar", "--version")]
+    [("ffmpeg", "-version"), ("ffprobe", "-version"), ("yt-dlp", "--version"), ("gallery-dl", "--version"), ("mutool", "-v"), ("tar", "--version")]
         .iter()
         .map(|(e, a)| {
             let ok = cmd(e).arg(a).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);

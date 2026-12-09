@@ -65,11 +65,18 @@ async function fileInfo(path) {
       f.top = tops.size == 1 && list.some(x => /[\\/]/.test(x)) ? [...tops][0] : null;
     } catch (e) { f.broken = String(e) }
   }
+  if (f.kind == 'pdf') {
+    try {
+      const out = await invoke('capture', { prog: 'mutool', args: ['info', path] });
+      f.pages = parseInt(out.match(/Pages:\s*(\d+)/)?.[1]) || null;
+      f.locked = /Encryption/i.test(out) && /password/i.test(out);
+    } catch (e) { f.locked = /password/i.test(String(e)); f.broken = !f.locked }
+  }
   f.thumb = await thumbOf(f);
   return f;
 }
 function describe(f) {
-  return [f.w && `${f.w}×${f.h}`, f.fps && f.kind == 'video' && `${Math.round(f.fps)} i/s`, f.dur && dur(f.dur), f.entries != null && `${f.entries} fichier${f.entries > 1 ? 's' : ''}`, f.size,
+  return [f.w && `${f.w}×${f.h}`, f.fps && f.kind == 'video' && `${Math.round(f.fps)} i/s`, f.dur && dur(f.dur), f.entries != null && `${f.entries} fichier${f.entries > 1 ? 's' : ''}`, f.pages && `${f.pages} page${f.pages > 1 ? 's' : ''}`, f.locked && 'protégé', f.size,
   f.kind == 'video' && f.audio === 0 && 'sans son', f.subs?.length && `${f.subs.length} sous-titre${f.subs.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
 }
 async function outPath(f, suffix, ext) {
@@ -387,7 +394,7 @@ const D = {
 
   // Le lien est analysé d'abord (lien.info) : les options proposées dépendent de ce qu'il contient.
   'dl:Télécharger': {
-    url: true, desc: 'Colle un lien (YouTube, TikTok, Instagram, X…). Octool regarde d\'abord ce qu\'il contient, puis te propose les bons choix. Tout arrive dans ton dossier Téléchargements.',
+    url: true, desc: 'Colle un lien de vidéo ou de photo. Octool regarde d\'abord ce qu\'il contient, puis te propose les bons choix. Tout arrive dans ton dossier Téléchargements.',
     check: c => c.info.kind == 'photos' && engines['gallery-dl'] === false ? 'gallery-dl n\'est pas installé : impossible de récupérer les photos.' : '',
     note: c => dlNote(c),
     fields: [
@@ -401,8 +408,93 @@ const D = {
     build: async (v, info) => dlJobs(v, info),
   },
 };
-for (const t of ['Fusionner', 'Découper', 'Compresser', 'OCR', 'Signer', 'Protéger', 'PDF ↔ images', 'Filigrane'])
-  D['pdf:' + t] = SOON('Les outils PDF arrivent dans la prochaine version (moteurs qpdf et PDFium).');
+for (const t of ['OCR', 'Signer', 'Filigrane'])
+  D['pdf:' + t] = SOON('Cet outil PDF arrive dans une prochaine version.');
+/* ---------- PDF (mutool) ---------- */
+const MU = (args, out) => ({ prog: 'mutool', args, out, expect: 0 });
+const pdfGuard = c => c.files.find(f => f.broken) ? `« ${c.files.find(f => f.broken).name} » est illisible.` : c.files.find(f => f.locked) ? `« ${c.files.find(f => f.locked).name} » est protégé par un mot de passe : ouvre-le d'abord avec « Protéger » → Retirer.` : '';
+// "1-3, 5" → "1-3,5" ; vérifie que les pages existent
+function pageList(s, n) {
+  const t = String(s).replace(/\s/g, '');
+  if (!/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(t)) throw 'Écris les pages comme ceci : 1-3, 5, 8-10';
+  for (const p of t.split(',')) {
+    const [x, y = x] = p.split('-').map(Number);
+    if (x < 1 || y < x || (n && y > n)) throw `Pages invalides : « ${p} »${n ? ` (le document a ${n} pages)` : ''}.`;
+  }
+  return t;
+}
+Object.assign(D, {
+  'pdf:Fusionner': {
+    accept: ['pdf'], multi: true, desc: 'Assemble plusieurs PDF en un seul, dans l\'ordre de la liste.',
+    check: c => pdfGuard(c) || (c.files.length && c.files.length < 2 ? 'Ajoute au moins un deuxième PDF.' : ''),
+    note: c => c.files.length > 1 ? `${c.files.length} documents · ${c.files.reduce((a, f) => a + (f.pages || 0), 0)} pages au total.` : '',
+    fields: [],
+    build: async files => {
+      const out = await invoke('unique_path', { path: `${dirOf(files[0].path)}\\${stemOf(files[0].name)} (fusion).pdf` });
+      return [MU(['merge', '-o', out, ...files.map(f => f.path)], out)];
+    },
+  },
+  'pdf:Découper': {
+    accept: ['pdf'], desc: 'Garde seulement certaines pages, ou sépare chaque page dans son propre fichier.',
+    check: c => pdfGuard(c) || (c.f?.pages == 1 ? 'Ce document n\'a qu\'une seule page.' : ''),
+    note: c => c.f?.pages ? `Le document a ${c.f.pages} pages.` : '',
+    fields: [{ k: 'mode', label: 'Méthode', type: 'cards', def: 'keep', opts: [['keep', 'Garder des pages', 'Un nouveau PDF avec les pages choisies'], ['each', 'Une page par fichier', 'Chaque page devient un PDF']] },
+    { k: 'pages', label: 'Pages à garder', type: 'text', def: c => c?.pages ? `1-${Math.min(c.pages, Math.ceil(c.pages / 2))}` : '1', hint: 'Par exemple 1-3, 5, 8-10', show: v => v.mode == 'keep' }],
+    build: async (files, v) => { const f = files[0];
+      if (v.mode == 'keep') {
+        const pages = pageList(v.pages, f.pages), out = await outPath(f, 'pages ' + pages.replace(/,/g, ' '), 'pdf');
+        return [MU(['merge', '-o', out, f.path, pages], out)];
+      }
+      if (!f.pages) throw 'Impossible de compter les pages de ce document.';
+      const dir = await invoke('unique_path', { path: `${dirOf(f.path)}\\${stemOf(f.name)} (pages)` });
+      await invoke('make_dir', { path: dir });
+      // shortcut: une commande par page, lent au-delà de quelques centaines de pages
+      return Array.from({ length: f.pages }, (_, i) => MU(['merge', '-o', `${dir}\\page ${String(i + 1).padStart(String(f.pages).length, '0')}.pdf`, f.path, String(i + 1)], dir));
+    },
+  },
+});
+
+Object.assign(D, {
+  'pdf:Compresser': {
+    accept: ['pdf'], multi: true, desc: 'Allège un PDF en réorganisant et en recompressant son contenu. Le texte et les images restent nets.',
+    check: pdfGuard,
+    note: () => 'Le gain dépend du document : fort sur un PDF mal enregistré, faible sur un PDF déjà optimisé.',
+    fields: [],
+    build: files => Promise.all(files.map(async f => {
+      const out = await outPath(f, 'compressé', 'pdf');
+      return MU(['clean', '-gggg', '-z', '-f', '-i', f.path, out], out);
+    })),
+  },
+  'pdf:Protéger': {
+    accept: ['pdf'], desc: 'Ajoute un mot de passe à un PDF, ou retire celui d\'un PDF protégé (si tu le connais).',
+    check: c => c.f?.broken ? `« ${c.f.name} » est illisible.` : '',
+    note: c => c.f ? (c.f.locked ? 'Ce PDF est protégé : Octool va en créer une copie sans mot de passe.' : 'Le mot de passe sera demandé à chaque ouverture du PDF.') : '',
+    fields: [{ k: 'pw', label: c => c.f?.locked ? 'Mot de passe actuel' : 'Nouveau mot de passe', type: 'text', def: '', hint: 'Au moins 4 caractères. Note-le bien : sans lui, le PDF ne s\'ouvre plus.' }],
+    build: one(async (f, v) => {
+      if (String(v.pw).length < 4) throw 'Choisis un mot de passe d\'au moins 4 caractères.';
+      const out = await outPath(f, f.locked ? 'sans mot de passe' : 'protégé', 'pdf');
+      return f.locked ? MU(['clean', '-p', v.pw, '-D', f.path, out], out) : MU(['clean', '-E', 'aes-256', '-U', v.pw, '-O', v.pw, f.path, out], out);
+    }),
+  },
+  'pdf:PDF ↔ images': {
+    accept: ['pdf', 'image'], multi: true, desc: 'Transforme chaque page d\'un PDF en image, ou rassemble des images dans un PDF.',
+    check: c => c.files.some(f => f.kind == 'pdf') && c.files.some(f => f.kind != 'pdf') ? 'Mets soit un PDF, soit des images, pas les deux.' : c.files.some(f => f.kind == 'pdf') ? pdfGuard(c) || (c.files.length > 1 ? 'Un seul PDF à la fois.' : '') : '',
+    note: c => !c.files.length ? '' : c.f.kind == 'pdf' ? `${c.f.pages || '?'} page${c.f.pages > 1 ? 's' : ''} → ${c.f.pages || '?'} image${c.f.pages > 1 ? 's' : ''}, dans un nouveau dossier.` : `${c.files.length} image${c.files.length > 1 ? 's' : ''} → 1 PDF, une image par page, dans l'ordre de la liste.`,
+    fields: [{ k: 'fmt', label: 'Format des images', type: 'seg', opts: [['png', 'PNG (net)'], ['jpg', 'JPG (léger)']], def: 'png', show: (v, c) => c.f?.kind == 'pdf' },
+    { k: 'dpi', label: 'Résolution', type: 'seg', opts: [['96', 'Écran'], ['150', 'Standard'], ['300', 'Impression']], def: '150', show: (v, c) => c.f?.kind == 'pdf' }],
+    build: async (files, v) => {
+      const f = files[0];
+      if (f.kind != 'pdf') {
+        const out = await invoke('unique_path', { path: `${dirOf(f.path)}\\${files.length == 1 ? stemOf(f.name) : 'images'}.pdf` });
+        return [MU(['convert', '-o', out, ...files.map(x => x.path)], out)];
+      }
+      const dir = await invoke('unique_path', { path: `${dirOf(f.path)}\\${stemOf(f.name)} (images)` });
+      await invoke('make_dir', { path: dir });
+      return [MU(['draw', '-q', '-r', v.dpi, '-o', `${dir}\\page %d.${v.fmt}`, f.path], dir)];
+    },
+  },
+});
+
 for (const t of ['Vers téléphone', 'Vers PC', 'QR code'])
   D['send:' + t] = SOON("L'envoi sans fil (compatible LocalSend) arrive bientôt.");
 
@@ -439,7 +531,7 @@ const aSize = (c, kb) => c.info?.dur ? mb(kb * 125 * c.info.dur) : '';
 function dlNote(c) {
   const i = c.info;
   if (!i || i.state != 'ok') return '';
-  if (i.kind == 'photos') return 'Les photos arrivent dans Téléchargements\\TikTok photos.';
+  if (i.kind == 'photos') return 'Les photos arrivent dans Téléchargements\\Photos.';
   if (i.kind == 'playlist' || c.v.scope == 'all') return 'Chaque vidéo de la playlist sera enregistrée, dans un dossier à son nom.';
   if (c.v.fmt == 'MP4' && +c.v.vq > i.maxH264) return `Au-delà de ${i.maxH264}p, ce site ne fournit pas de H.264 : la vidéo sera en VP9/AV1, lisible avec VLC ou un lecteur récent.`;
   if (c.v.fmt == 'M4A' || c.v.fmt == 'OPUS') return 'Le son est récupéré tel quel quand le site le fournit dans ce format : aucune perte de qualité.';
@@ -449,7 +541,7 @@ function dlJobs(v, i) {
   const url = i.url, out = { out: '', expect: -1 };
   if (i.kind == 'photos') {
     const jobs = [];
-    if (v.ph != 'a') jobs.push({ prog: 'gallery-dl', args: ['-o', 'extractor.tiktok.audio=false', '-D', DLDIR + '\\TikTok photos', url], ...out });
+    if (v.ph != 'a') jobs.push({ prog: 'gallery-dl', args: ['-o', 'extractor.tiktok.audio=false', '-D', DLDIR + '\\Photos', url], ...out });
     if (v.ph != 'img') jobs.push(ytdlp(url.replace('/photo/', '/video/'), ['-x', '--audio-format', 'mp3', '--audio-quality', '192K']));
     return jobs;
   }
@@ -683,7 +775,7 @@ async function addInputs(paths) {
 
 /* ---------- Lancement et progression ---------- */
 const q = $('#q'), stampEl = $('#stamp');
-const ENG = { ffmpeg: 'FFmpeg', 'yt-dlp': 'yt-dlp', 'gallery-dl': 'gallery-dl', tar: 'tar' };
+const ENG = { mutool: 'PDF', ffmpeg: 'FFmpeg', 'yt-dlp': 'yt-dlp', 'gallery-dl': 'gallery-dl', tar: 'tar' };
 let engines = {};
 function setProg(p) {
   const ind = p < 0, k = Math.max(0, Math.min(1, p));
@@ -874,7 +966,8 @@ addEventListener('resize', center); center();
 const ENGINES = [
   { ids: ['ffmpeg', 'ffprobe'], name: 'FFmpeg', what: 'vidéo, son et images', mb: 114, zip: true, url: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' },
   { ids: ['yt-dlp'], name: 'yt-dlp', what: 'téléchargement de vidéos', mb: 23, url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' },
-  { ids: ['gallery-dl'], name: 'gallery-dl', what: 'photos TikTok et galeries', mb: 22, url: 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe' },
+  { ids: ['mutool'], name: 'MuPDF', what: 'documents PDF', mb: 90, zip: true, inner: '*/', strip: 1, url: 'https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip' },
+  { ids: ['gallery-dl'], name: 'gallery-dl', what: 'photos et galeries', mb: 22, url: 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe' },
 ];
 const setupEl = document.createElement('div');
 setupEl.id = 'setup'; setupEl.hidden = true; setupEl.setAttribute('role', 'dialog'); setupEl.setAttribute('aria-modal', 'true'); setupEl.setAttribute('aria-labelledby', 'suh');
@@ -907,7 +1000,7 @@ async function runSetup() {
       finally { clearInterval(poll) }
       if (!setupBusy) throw 'Annulé.';
       if (e.zip) {
-        await invoke('run_job', { id: crypto.randomUUID(), prog: 'tar', args: ['-xf', part, '--strip-components', '2', '-C', dir, ...e.ids.map(id => `*/bin/${id}.exe`)] });
+        await invoke('run_job', { id: crypto.randomUUID(), prog: 'tar', args: ['-xf', part, '--strip-components', String(e.strip ?? 2), '-C', dir, ...e.ids.map(id => `${e.inner ?? '*/bin/'}${id}.exe`)] });
         await invoke('remove_file', { path: part });
       } else await invoke('capture', { prog: 'cmd', args: ['/c', 'move', '/y', part, dest] });
       state[e.name] = { done: true }; renderSetup(state);
