@@ -222,6 +222,26 @@ fn unique_path(path: String) -> String {
         .unwrap_or(path)
 }
 
+/// Si le dossier ne contient qu'un seul dossier, le remonte à côté (nom libre) et supprime le dossier vide. Renvoie le chemin final.
+#[tauri::command]
+fn hoist_dir(path: String) -> Result<String, String> {
+    let dir = PathBuf::from(&path);
+    let e: Vec<_> = std::fs::read_dir(&dir).map_err(|e| e.to_string())?.filter_map(|x| x.ok()).collect();
+    if e.len() != 1 || !e[0].path().is_dir() {
+        return Ok(path);
+    }
+    let (parent, inner) = (dir.parent().ok_or("dossier invalide")?.to_path_buf(), e[0].file_name());
+    let tmp = dir.with_file_name(format!("{}.octool-tmp", dir.file_name().unwrap_or_default().to_string_lossy()));
+    std::fs::rename(&dir, &tmp).map_err(|e| e.to_string())?;
+    let target = std::iter::once(parent.join(&inner))
+        .chain((2..1000).map(|n| parent.join(format!("{} ({n})", inner.to_string_lossy()))))
+        .find(|c| !c.exists())
+        .ok_or("nom indisponible")?;
+    std::fs::rename(tmp.join(&inner), &target).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir(&tmp);
+    Ok(target.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 fn file_size(path: String) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
@@ -241,7 +261,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, engines_dir, remove_file, move_file, send::send_start, send::send_stop, send::qr_svg])
+        .invoke_handler(tauri::generate_handler![engines, probe, run_job, cancel_job, write_temp, make_dir, unique_path, file_size, final_url, capture, trash_files, hoist_dir, engines_dir, remove_file, move_file, send::send_start, send::send_stop, send::qr_svg])
         .run(tauri::generate_context!())
         .expect("Octool n'a pas pu démarrer");
 }
