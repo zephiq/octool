@@ -3,7 +3,7 @@
 mod send;
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -41,12 +41,16 @@ fn cmd(prog: &str) -> Command {
 
 /// Lit un flux ligne par ligne, même si le texte n'est pas de l'UTF-8 valide.
 fn pump(r: impl Read, mut f: impl FnMut(String)) {
-    let mut br = BufReader::new(r);
     let mut buf = Vec::new();
-    while br.read_until(b'\n', &mut buf).map(|n| n > 0).unwrap_or(false) {
-        f(String::from_utf8_lossy(&buf).trim_end().to_string());
-        buf.clear();
+    for b in BufReader::new(r).bytes().map_while(Result::ok) {
+        if b == b'\n' || b == b'\r' {
+            if !buf.is_empty() { f(String::from_utf8_lossy(&buf).to_string()); }
+            buf.clear();
+        } else {
+            buf.push(b);
+        }
     }
+    if !buf.is_empty() { f(String::from_utf8_lossy(&buf).to_string()); }
 }
 
 #[tauri::command]
@@ -61,10 +65,8 @@ fn engines_now() -> HashMap<String, bool> {
             let ok = cmd(e).arg(a).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
             (e.to_string(), ok)
         })
-        .chain(std::iter::once((
-            "realesrgan-ncnn-vulkan".to_string(),
-            ENG_DIR.get().is_some_and(|d| d.join("realesrgan-ncnn-vulkan.exe").exists()),
-        )))
+        // moteurs « à la demande » : présents ou non, sans les lancer
+        .chain(["realesrgan-ncnn-vulkan", "video2x"].map(|e| (e.to_string(), ENG_DIR.get().is_some_and(|d| d.join(format!("{e}.exe")).exists()))))
         .collect()
 }
 
@@ -81,7 +83,7 @@ async fn probe(path: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
-const ALLOWED: [&str; 8] = ["ffmpeg", "ffprobe", "yt-dlp", "gallery-dl", "mutool", "tar", "curl", "realesrgan-ncnn-vulkan"];
+const ALLOWED: [&str; 9] = ["ffmpeg", "ffprobe", "yt-dlp", "gallery-dl", "mutool", "tar", "curl", "realesrgan-ncnn-vulkan", "video2x"];
 fn allowed(prog: &str) -> Result<(), String> {
     if ALLOWED.contains(&prog) { Ok(()) } else { Err(format!("{prog} : programme non autorisé")) }
 }

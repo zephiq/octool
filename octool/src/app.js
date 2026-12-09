@@ -110,6 +110,8 @@ const alphaNote = (c, fmt) => c.files.some(f => f.alpha) && ['JPG', 'BMP'].inclu
 
 const TIME = (k, label, def) => ({ k, label, type: 'text', def, hint: 'Format 1:30 ou 0:01:30' });
 const SOON = msg => ({ soon: msg });
+const V2X = (f, args, out) => ({ prog: 'video2x', args: ['-i', f.path, '-o', out, ...args, '-c', 'libx264', '-e', 'crf=18', '-e', 'preset=medium'], out, expect: -1 });
+
 const ffCut = one(async (f, v) => {
   const s = tsec(v.start), e = tsec(v.end);
   if (isNaN(s) || isNaN(e)) throw 'Écris les temps comme 1:30 ou 0:01:30.';
@@ -266,11 +268,29 @@ const D = {
       return { ...FF(['-ss', String(s), '-t', String(l), '-i', f.path, '-vf', `fps=${v.fps},scale=${v.w}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`, '-loop', '0', out]), out, expect: l };
     }),
   },
-  'video:60 FPS': {
-    accept: ['video'], desc: 'Rend le mouvement plus fluide en calculant des images intermédiaires. Version sans IA pour l\'instant : c\'est lent, compte environ le temps réel ou plus.',
-    check: c => c.f?.fps >= 59 ? `Cette vidéo est déjà à ${Math.round(c.f.fps)} images par seconde.` : '',
-    fields: [{ k: 'fps', label: 'Images par seconde', type: 'seg', def: '60', opts: c => ['50', '60'].filter(x => !c.f?.fps || +x > c.f.fps + 1), hint: c => c.f?.fps ? `Actuellement : ${Math.round(c.f.fps)} images par seconde.` : '' }],
+  'video:Upscale IA': {
+    accept: ['video'], desc: 'Agrandit une vidéo par IA en recréant les détails, image par image, sur la carte graphique. Le moteur (≈ 190 Mo) est téléchargé au premier usage.',
+    check: c => c.f?.w && c.f.w * 2 > 7680 ? 'Cette vidéo est déjà trop grande pour être agrandie.' : '',
+    note: c => {
+      const f = c.f; if (!f?.w) return '';
+      const s = c.v.m == 'plus' ? 4 : +c.v.s || 2, frames = Math.round((f.dur || 0) * (f.fps || 30));
+      return `${f.w}×${f.h} → ${f.w * s}×${f.h * s}. ${frames ? `${frames} images à traiter : ` : ''}compte plusieurs minutes par minute de vidéo${c.v.m == 'plus' ? ', et bien plus en mode Réaliste' : ''}. Le son est gardé.`;
+    },
+    fields: [{ k: 'm', label: 'Modèle', type: 'cards', def: 'fast', opts: [['fast', 'Rapide', 'Fait pour la vidéo, net et rapide'], ['plus', 'Réaliste', 'Plus de détails sur les films, très lent']] },
+    { k: 's', label: 'Agrandir', type: 'seg', def: c => c?.w && c.w * 4 > 3840 ? '2' : '4', show: v => v.m != 'plus', opts: c => [['2', '×2'], ['4', '×4']].map(([v, n]) => [v, n + (c.f?.w ? ` · ${c.f.w * v}×${c.f.h * v}` : '')]) }],
     build: one(async (f, v) => {
+      const out = await outPath(f, 'IA ×' + (v.m == 'plus' ? 4 : v.s), 'mp4');
+      return V2X(f, v.m == 'plus' ? ['-p', 'realesrgan', '-s', '4', '--realesrgan-model', 'realesrgan-plus'] : ['-p', 'realesrgan', '-s', v.s, '--realesrgan-model', 'realesr-animevideov3'], out);
+    }),
+  },
+  'video:60 FPS': {
+    accept: ['video'], desc: 'Rend le mouvement plus fluide en calculant des images intermédiaires.',
+    check: c => c.f?.fps >= 59 ? `Cette vidéo est déjà à ${Math.round(c.f.fps)} images par seconde.` : '',
+    note: c => c.f?.fps ? `${Math.round(c.f.fps)} → ${c.v.ia == 'ia' ? Math.round(c.f.fps * 2) : c.v.fps} images par seconde.` : '',
+    fields: [{ k: 'ia', label: 'Méthode', type: 'cards', def: 'ia', opts: [['ia', 'IA (recommandé)', 'Double les images, très fluide. Carte graphique, moteur téléchargé au premier usage'], ['classic', 'Classique', 'Sans IA, marche partout mais lent et moins propre']] },
+    { k: 'fps', label: 'Images par seconde', type: 'seg', def: '60', show: v => v.ia != 'ia', opts: c => ['50', '60'].filter(x => !c.f?.fps || +x > c.f.fps + 1) }],
+    build: one(async (f, v) => {
+      if (v.ia == 'ia') { const out = await outPath(f, `${Math.round((f.fps || 30) * 2)} fps`, 'mp4'); return V2X(f, ['-p', 'rife', '-m', '2', '--rife-model', 'rife-v4.6'], out) }
       const out = await outPath(f, `${v.fps} fps`, 'mp4');
       return { ...FF(['-i', f.path, '-vf', `minterpolate=fps=${v.fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`, ...X264(20), ...aToMp4(f), out]), out, expect: f.dur };
     }),
@@ -911,6 +931,7 @@ T.event.listen('job-line', e => {
   const [id, line] = e.payload, j = ts.job; if (!j || id != j.id) return;
   let m;
   if ((m = line.match(/^out_time_us=(\d+)/)) && j.expect > 0) j.part = Math.min(1, m[1] / 1e6 / j.expect);
+  else if ((m = line.match(/frame=\d+\/\d+ \(([\d.]+)%\)/))) j.part = m[1] / 100;
   else if ((m = line.match(/^\[download\] Downloading item (\d+) of (\d+)/))) { j.item = +m[1]; j.items = +m[2]; j.part = (j.item - 1) / j.items; $('#qn').textContent = `${j.item} / ${j.items}` }
   else if ((m = line.match(/^\[download\]\s+([\d.]+)%/))) j.part = j.items ? (j.item - 1 + m[1] / 100) / j.items : m[1] / 100;
   else if (j.prog != 'ffmpeg' && /^(# )?[A-Za-z]:\\/.test(line)) { j.out = line.replace(/^# /, ''); return } // chemin final imprimé par yt-dlp / gallery-dl
@@ -1098,6 +1119,9 @@ const ENGINES = [
   { ids: ['yt-dlp'], name: 'yt-dlp', what: 'téléchargement de vidéos', mb: 23, url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' },
   { ids: ['mutool'], name: 'MuPDF', what: 'documents PDF', mb: 90, zip: true, inner: '*/', strip: 1, url: 'https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip' },
   { ids: ['realesrgan-ncnn-vulkan'], name: 'Agrandissement IA', what: 'agrandir les images', mb: 44, zip: true, strip: 0, lazy: true, files: ['realesrgan-ncnn-vulkan.exe', 'vcomp140.dll', 'models/realesrgan-x4plus.*', 'models/realesrgan-x4plus-anime.*'], url: 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip' },
+  { ids: ['video2x'], name: 'IA vidéo', what: 'agrandir et fluidifier les vidéos', mb: 187, zip: true, strip: 0, lazy: true,
+    files: ['video2x.exe', '*.dll', 'models/realesrgan/realesr-animevideov3-x2.*', 'models/realesrgan/realesr-animevideov3-x4.*', 'models/realesrgan/realesrgan-plus-x4.*', 'models/rife/rife-v4.6/*'],
+    url: 'https://github.com/k4yt3x/video2x/releases/download/6.4.0/video2x-windows-amd64.zip' },
   { ids: ['gallery-dl'], name: 'gallery-dl', what: 'photos et galeries', mb: 22, url: 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe' },
 ];
 const setupEl = document.createElement('div');
