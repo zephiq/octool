@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" role="img" aria-label="Octool, la boîte à outils d'encre">
+<rect width="1280" height="400" fill="#ece6dc"/>
+<g fill="none" stroke="#17140f" stroke-linecap="round">
+<path d="M940 200 C 900 120 930 60 1010 40" stroke-width="16"/>
+<path d="M940 200 C 860 150 840 90 880 50" stroke-width="14"/>
+<path d="M940 200 C 1000 120 1080 110 1160 70" stroke-width="14"/>
+<path d="M940 200 C 1010 190 1110 180 1190 210" stroke-width="14"/>
+<path d="M940 200 C 860 220 800 210 740 190" stroke-width="14"/>
+<path d="M940 200 C 970 270 990 320 1060 360" stroke-width="16"/>
+<path d="M940 200 C 900 270 860 330 790 350" stroke-width="14"/>
+</g>
+<circle cx="940" cy="200" r="52" fill="#ece6dc" stroke="#17140f" stroke-width="8"/>
+<circle cx="923" cy="198" r="7" fill="#17140f"/><circle cx="957" cy="198" r="7" fill="#17140f"/>
+<text x="90" y="215" font-family="Georgia, 'Times New Roman', serif" font-size="128" font-weight="700" fill="#17140f">Octool</text>
+<rect x="532" y="130" width="30" height="30" fill="#d4351c"/>
+<text x="94" y="275" font-family="Georgia, 'Times New Roman', serif" font-size="34" fill="#17140f">La boîte à outils d'encre pour Windows</text>
+<text x="94" y="325" font-family="Consolas, monospace" font-size="22" fill="#d4351c" letter-spacing="3">GRATUIT  ·  OPEN SOURCE  ·  100 % HORS LIGNE</text>
+</svg>
