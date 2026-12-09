@@ -1116,9 +1116,9 @@ async function showView() {
     const n = f.pages || 1; vw.page = Math.min(vw.page, n);
     $('#vpage').textContent = n > 1 ? `page ${vw.page} / ${n} · ← →` : '';
     try {
-      const out = await invoke('write_temp', { name: `octool-pv-${hash(f.path + f.bytes)}-${vw.page}.png`, content: '' });
-      await invoke('capture', { prog: 'mutool', args: ['draw', '-q', '-r', '110', '-o', out, f.path, String(vw.page)] });
-      if (vw?.cur == f) vbody.innerHTML = `<img class="page" src="${esc(src(out))}?${Date.now()}" alt="Page ${vw.page}">`;
+      const pg = vw.page, out = await invoke('write_temp', { name: `octool-vw-${hash(f.path + f.bytes)}-${pg}.png`, content: '' });
+      await invoke('capture', { prog: 'mutool', args: ['draw', '-q', '-r', '110', '-o', out, f.path, String(pg)] });
+      if (vw?.cur == f && vw.page == pg) vbody.innerHTML = `<img class="page" src="${esc(src(out))}?${Date.now()}" alt="Page ${pg}">`;
     } catch { none('Cette page n\'a pas pu être affichée.') }
   } else none('Pas d\'aperçu pour ce type de fichier.');
 }
@@ -1239,7 +1239,7 @@ $('#tgo').onclick = async () => {
   // sorties finales : pas les brouillons temporaires ni ce qu'un job suivant a consommé
   const outs = [...new Set(jobs.map(j => j.out).filter((o, i) => o && /\.[a-z0-9]{2,5}$/i.test(o) && !/^octool-/.test(nameOf(o)) && !jobs.slice(i + 1).some(k => Array.isArray(k.args) && k.args.includes(o))))];
   if (!last.already) {
-    const used = (def.url ? [] : ins).filter(f => st.made.has(f.path) && !outs.includes(f.path) && !st.inter.includes(f.path));
+    const used = (def.url ? [] : ins).filter(f => st.made.has(f.path) && !outs.includes(f.path) && !st.inter.includes(f.path) && outs.some(o => kindOf(o) == f.kind));
     st.inter.push(...used.map(f => f.path)); outs.forEach(o => st.made.add(o));
   }
   void stampEl.offsetWidth; stampEl.classList.add('go'); setMood('proud'); setProg(1);
@@ -1256,7 +1256,7 @@ $('#tgo').onclick = async () => {
   } else renderTool();
   if (same && out && ['video', 'image', 'pdf'].includes(kindOf(out))) fileInfo(out).then(o => { if (o.thumb && ts.last == out) $('#tout').insertAdjacentHTML('afterbegin', `<img class="rth" src="${esc(o.thumb)}" alt="Aperçu du résultat">`) });
   toast(`<b>✓ Terminé</b>${esc(out ? nameOf(out) : first)}`); say(`Terminé : ${label}.`);
-  addRec({ n: out ? nameOf(out) : first, a: label.toLowerCase(), s: sz, out, sec: secId, t: label });
+  addRec({ n: out ? nameOf(out) : first, a: label.toLowerCase(), s: sz, out: last.already ? undefined : out, sec: secId, t: label });
   setTimeout(() => { if (!st.busy) { setMood('curious'); q.classList.add('empty'); stampEl.classList.remove('go') } }, 3000);
 };
 $('#tcancel').onclick = () => { const j = ts.job; if (!j) return; if (j.stop) j.stopped = true; invoke(j.stop ? 'stop_job' : 'cancel_job', { id: j.id }) };

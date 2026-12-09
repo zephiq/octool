@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -11,6 +12,8 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 static LIVE: Mutex<Option<Arc<Server>>> = Mutex::new(None);
 const IDLE: Duration = Duration::from_secs(15 * 60);
+/// envoi le plus gros accepté depuis le téléphone (16 Go)
+const MAX_UP: usize = 16 << 30;
 
 /// IP du PC sur le réseau local (celle de la route par défaut ; aucun paquet n'est envoyé).
 fn local_ip() -> Option<String> {
@@ -114,9 +117,19 @@ fn handle(mut rq: Request, tok: &str, files: &[PathBuf], recv: &Path, app: &AppH
             let raw = query.split('&').find_map(|kv| kv.strip_prefix("n=")).map(pct_dec).unwrap_or_default();
             let name = clean_name(&raw);
             let _ = std::fs::create_dir_all(recv);
-            let dest = crate::unique_path(recv.join(&name).to_string_lossy().into_owned());
-            // shortcut: aucune limite de taille, le jeton réserve l'envoi à qui a scanné le QR code
-            let res = File::create(&dest).and_then(|mut f| std::io::copy(rq.as_reader(), &mut f));
+            if rq.body_length().is_some_and(|n| n > MAX_UP) {
+                let _ = rq.respond(Response::from_string("").with_status_code(413));
+                return;
+            }
+            // create_new : deux envois du même nom en même temps ne s'écrasent pas
+            let mut dest = String::new();
+            let mut file = Err(std::io::Error::other("nom"));
+            for _ in 0..20 {
+                dest = crate::unique_path(recv.join(&name).to_string_lossy().into_owned());
+                file = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest);
+                if !matches!(&file, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) { break }
+            }
+            let res = file.and_then(|mut f| std::io::copy(rq.as_reader(), &mut f));
             match res {
                 Ok(n) => {
                     let _ = app.emit("send-recv", (&dest, n));
@@ -148,13 +161,17 @@ pub fn send_start(app: AppHandle, files: Vec<String>, recv: String) -> Result<St
     *LIVE.lock().unwrap() = Some(server.clone());
     std::thread::spawn(move || {
         let mut last = Instant::now();
+        let busy = Arc::new(AtomicUsize::new(0));
         loop {
             match server.recv_timeout(Duration::from_secs(2)) {
                 Ok(Some(rq)) => {
                     last = Instant::now();
-                    let (t, f, r, a) = (tok.clone(), files.clone(), recv.clone(), app.clone());
-                    std::thread::spawn(move || handle(rq, &t, &f, &r, &a));
+                    let (t, f, r, a, n) = (tok.clone(), files.clone(), recv.clone(), app.clone(), busy.clone());
+                    n.fetch_add(1, Ordering::SeqCst);
+                    std::thread::spawn(move || { handle(rq, &t, &f, &r, &a); n.fetch_sub(1, Ordering::SeqCst) });
                 }
+                // un transfert en cours compte comme de l'activité
+                Ok(None) if busy.load(Ordering::SeqCst) > 0 => last = Instant::now(),
                 Ok(None) if last.elapsed() > IDLE => break,
                 Ok(None) => {}
                 Err(_) => break,
